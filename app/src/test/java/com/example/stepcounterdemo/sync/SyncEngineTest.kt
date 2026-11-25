@@ -1,0 +1,241 @@
+package com.example.stepcounterdemo.sync
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.stepcounterdemo.data.AppDatabase
+import com.example.stepcounterdemo.data.StepDao
+import com.example.stepcounterdemo.data.StepWindowEntity
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class SyncEngineTest {
+
+    /** Fake API v1.0 server. Accepts everything (answering in compact GUID form) unless told otherwise. */
+    private class FakeServer : Dispatcher() {
+        var versionBody = """{"api":"stepcounter","version":"1.0"}"""
+        var authCode = 200
+        val authCalls = AtomicInteger()
+        val submitResponses = ArrayDeque<MockResponse>()
+        val submitted = mutableListOf<JSONObject>()
+
+        @Synchronized
+        override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+            "/api/devices/stepcounter/version" -> MockResponse().setBody(versionBody)
+            "/api/devices/auth" -> {
+                authCalls.incrementAndGet()
+                if (authCode == 200) {
+                    MockResponse().setBody("""{"token":"${fakeJwt("human-1")}","session_guid":"s","expires_in":3600}""")
+                } else MockResponse().setResponseCode(authCode)
+            }
+            "/api/devices/measurements/stepcounter" -> {
+                val body = JSONObject(request.body.readUtf8())
+                submitted += body
+                submitResponses.removeFirstOrNull() ?: acceptAll(body)
+            }
+            else -> MockResponse().setResponseCode(404)
+        }
+
+        private fun acceptAll(body: JSONObject): MockResponse {
+            val m = body.getJSONArray("measurements")
+            val guids = (0 until m.length()).map { m.getJSONObject(it).getString("guid").replace("-", "") }
+            return MockResponse().setBody(JSONObject().put("accepted", JSONArray(guids)).put("rejected", JSONArray()).toString())
+        }
+
+        fun sentMeasurements(): List<JSONObject> = submitted.flatMap { b ->
+            val m = b.getJSONArray("measurements")
+            (0 until m.length()).map { m.getJSONObject(it) }
+        }
+    }
+
+    private val minute = 60_000L
+    private val hour = 60 * minute
+    private val now = 100 * hour
+    private lateinit var server: MockWebServer
+    private lateinit var fake: FakeServer
+    private lateinit var db: AppDatabase
+    private lateinit var dao: StepDao
+    private lateinit var credentials: CredentialStore
+    private lateinit var engine: SyncEngine
+    private val guidCounter = AtomicInteger()
+
+    @Before
+    fun setUp() {
+        fake = FakeServer()
+        server = MockWebServer().apply { dispatcher = fake; start() }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        dao = db.stepDao()
+        val prefs = context.getSharedPreferences("sync_test", Context.MODE_PRIVATE).also { it.edit().clear().commit() }
+        credentials = CredentialStore(prefs, TestCipher()).apply {
+            host = server.url("/").toString().trimEnd('/')
+            username = "u"
+            password = "p"
+        }
+        engine = SyncEngine(
+            dao, ApiClient(), credentials,
+            deviceGuid = { "dev-1" },
+            clock = { now },
+            newGuid = { "00000000-0000-0000-0000-%012d".format(guidCounter.incrementAndGet()) }
+        )
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+        server.shutdown()
+    }
+
+    /** n contiguous one-minute windows of 10 steps starting at [start]. */
+    private suspend fun insertContiguous(start: Long, n: Int) {
+        dao.insertWindows((0 until n).map {
+            StepWindowEntity(startMs = start + it * minute, endMs = start + (it + 1) * minute, steps = 10, bootCount = 1)
+        })
+    }
+
+    /** n separated one-second windows (gap 2 s) so each becomes its own unit. */
+    private suspend fun insertSeparated(start: Long, n: Int) {
+        dao.insertWindows((0 until n).map {
+            StepWindowEntity(startMs = start + it * 3_000, endMs = start + it * 3_000 + 1_000, steps = 1, bootCount = 1)
+        })
+    }
+
+    @Test
+    fun `not configured makes no request`() = runTest {
+        credentials.password = ""
+        assertEquals(SyncOutcome.NotConfigured, engine.run())
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun `contiguous small windows are sent as one measurement and marked synced`() = runTest {
+        val t0 = now - hour
+        insertContiguous(t0, 5)
+
+        val outcome = engine.run()
+
+        assertEquals(SyncOutcome.Success(1, 0), outcome)
+        val sent = fake.sentMeasurements().single()
+        assertEquals("00000000-0000-0000-0000-000000000001", sent.getString("guid"))
+        assertEquals("human-1", sent.getString("humanId"))
+        assertEquals(t0, sent.getLong("startTime"))
+        assertEquals(t0 + 5 * minute, sent.getLong("endTime"))
+        assertEquals(50, sent.getInt("stepCount"))
+        assertEquals(0, dao.observePendingCount().first())
+    }
+
+    @Test
+    fun `open windows are not sent`() = runTest {
+        insertContiguous(now - 2 * minute, 1)
+        assertEquals(SyncOutcome.Success(0, 0), engine.run())
+        assertTrue(fake.submitted.isEmpty())
+    }
+
+    @Test
+    fun `DUPLICATE marks synced, MALFORMED marks rejected and is not resent`() = runTest {
+        insertContiguous(now - 2 * hour, 5)
+        insertContiguous(now - hour, 5)
+        fake.submitResponses += MockResponse().setBody(
+            """{"accepted":[],"rejected":[
+              {"guid":"00000000000000000000000000000001","error":"DUPLICATE"},
+              {"guid":"00000000000000000000000000000002","error":"MALFORMED","detail":"bad"}]}"""
+        )
+
+        assertEquals(SyncOutcome.Success(1, 1), engine.run())
+        assertEquals(0, dao.observePendingCount().first())
+        assertEquals(1, dao.observeRejectedCount().first())
+
+        engine.run()
+        assertEquals(1, fake.submitted.size)
+    }
+
+    @Test
+    fun `401 on submit re-authenticates once and retries`() = runTest {
+        credentials.token = "stale"
+        credentials.humanId = "human-1"
+        credentials.tokenExpiresAt = now + hour
+        insertContiguous(now - hour, 5)
+        fake.submitResponses += MockResponse().setResponseCode(401)
+
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+        assertEquals(1, fake.authCalls.get())
+        assertEquals(2, fake.submitted.size)
+    }
+
+    @Test
+    fun `server error returns Retry and the retry reuses the same guid`() = runTest {
+        insertContiguous(now - hour, 5)
+        fake.submitResponses += MockResponse().setResponseCode(503)
+
+        assertTrue(engine.run() is SyncOutcome.Retry)
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+
+        val guids = fake.sentMeasurements().map { it.getString("guid") }
+        assertEquals(2, guids.size)
+        assertEquals(1, guids.toSet().size)
+    }
+
+    @Test
+    fun `more than 100 units are sent in batches of 100`() = runTest {
+        insertSeparated(now - 2 * hour, 250)
+
+        assertEquals(SyncOutcome.Success(250, 0), engine.run())
+        assertEquals(listOf(100, 100, 50), fake.submitted.map { it.getJSONArray("measurements").length() })
+    }
+
+    @Test
+    fun `concurrent runs send each window once`() = runTest {
+        insertSeparated(now - 2 * hour, 30)
+
+        listOf(async { engine.run() }, async { engine.run() }).awaitAll()
+
+        val guids = fake.sentMeasurements().map { it.getString("guid") }
+        assertEquals(30, guids.size)
+        assertEquals(30, guids.toSet().size)
+    }
+
+    @Test
+    fun `valid cached token is reused`() = runTest {
+        credentials.token = fakeJwt("human-1")
+        credentials.humanId = "human-1"
+        credentials.tokenExpiresAt = now + 30 * minute
+        insertContiguous(now - hour, 5)
+
+        engine.run()
+
+        assertEquals(0, fake.authCalls.get())
+    }
+
+    @Test
+    fun `wrong credentials fail with AUTH_FAILED`() = runTest {
+        fake.authCode = 401
+        insertContiguous(now - hour, 5)
+        assertEquals(SyncOutcome.Failed(SyncFailure.AUTH_FAILED), engine.run())
+    }
+
+    @Test
+    fun `old server fails with INCOMPATIBLE_SERVER`() = runTest {
+        fake.versionBody = """{"version":"0.9"}"""
+        assertEquals(SyncOutcome.Failed(SyncFailure.INCOMPATIBLE_SERVER), engine.run())
+    }
+}

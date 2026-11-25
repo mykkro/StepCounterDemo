@@ -14,6 +14,9 @@ import com.example.stepcounterdemo.export.CsvExportService
 import com.example.stepcounterdemo.settings.AppSettings
 import com.example.stepcounterdemo.sync.CredentialStore
 import com.example.stepcounterdemo.sync.KeystoreCipher
+import com.example.stepcounterdemo.sync.SyncEngine
+import com.example.stepcounterdemo.sync.SyncScheduler
+import com.example.stepcounterdemo.sync.SyncStatusStore
 import com.example.stepcounterdemo.stats.StatsRepository
 import com.example.stepcounterdemo.tracking.TrackingController
 import kotlinx.coroutines.runBlocking
@@ -29,6 +32,8 @@ class StepCounterApplication : Application() {
     val csvExport: CsvExportService by lazy { CsvExportService(stats) }
     val credentials: CredentialStore by lazy { CredentialStore(prefs, KeystoreCipher()).also { it.migratePlaintext() } }
     val apiClient: ApiClient by lazy { ApiClient() }
+    val syncStatus: SyncStatusStore by lazy { SyncStatusStore(prefs) }
+    val syncEngine: SyncEngine by lazy { SyncEngine(stepDao, apiClient, credentials, deviceGuid = { deviceGuid }) }
     val deviceGuid: String get() = prefs.getString(KEY_DEVICE_GUID, "") ?: ""
 
     override fun onCreate() {
@@ -36,6 +41,7 @@ class StepCounterApplication : Application() {
         ensureDeviceGuid()
         migrateLegacyData()
         observeUiVisibility()
+        if (credentials.hasCredentials()) SyncScheduler.schedulePeriodic(this)
     }
 
     private fun ensureDeviceGuid() {

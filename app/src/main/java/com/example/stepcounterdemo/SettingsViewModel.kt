@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.stepcounterdemo.sync.ApiClient
+import com.example.stepcounterdemo.sync.SyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,5 +55,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         credentials.username = username.trim()
         credentials.password = password
         credentials.token = ""
+        if (credentials.hasCredentials()) SyncScheduler.schedulePeriodic(app) else SyncScheduler.cancelPeriodic(app)
     }
 }

@@ -1,0 +1,137 @@
+package com.example.stepcounterdemo.sync
+
+import com.example.stepcounterdemo.data.StepDao
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+sealed interface SyncOutcome {
+    data class Success(val accepted: Int, val rejected: Int) : SyncOutcome
+    data object NotConfigured : SyncOutcome
+    data class Retry(val reason: String) : SyncOutcome
+    data class Failed(val failure: SyncFailure) : SyncOutcome
+}
+
+enum class SyncFailure { INCOMPATIBLE_SERVER, AUTH_FAILED, DEVICE_REJECTED, BAD_REQUEST }
+
+/** One upload pass: coalesce closed unsynced windows, assign + persist GUIDs, send in batches. */
+class SyncEngine(
+    private val dao: StepDao,
+    private val api: ApiClient,
+    private val credentials: CredentialStore,
+    private val deviceGuid: () -> String,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val newGuid: () -> String = { UUID.randomUUID().toString() },
+) {
+
+    private data class Session(val token: String, val humanId: String)
+
+    private class Stop(val outcome: SyncOutcome) : Exception()
+
+    suspend fun run(): SyncOutcome = lock.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                runLocked()
+            } catch (stop: Stop) {
+                stop.outcome
+            }
+        }
+    }
+
+    private suspend fun runLocked(): SyncOutcome {
+        if (!credentials.hasCredentials()) return SyncOutcome.NotConfigured
+        val host = credentials.host
+
+        when (val v = api.checkApiVersion(host)) {
+            is ApiClient.VersionResult.Incompatible -> return SyncOutcome.Failed(SyncFailure.INCOMPATIBLE_SERVER)
+            is ApiClient.VersionResult.Failure -> return SyncOutcome.Retry(v.message)
+            ApiClient.VersionResult.Compatible -> Unit
+        }
+
+        val windows = dao.getUnsyncedClosed(clock() - CLOSE_DELAY_MS)
+        if (windows.isEmpty()) return SyncOutcome.Success(0, 0)
+
+        val units = WindowCoalescer.coalesce(windows).map { unit ->
+            if (unit.guid != null) unit else {
+                val guid = newGuid()
+                dao.assignGuid(unit.windowIds, guid) // persisted before sending, so retries reuse it
+                unit.copy(guid = guid)
+            }
+        }
+
+        var session = session(host, forceRefresh = false)
+        var accepted = 0
+        var rejected = 0
+        for (batch in units.chunked(ApiClient.MAX_BATCH)) {
+            var result = api.submitBatch(host, session.token, batch.map { it.toMeasurement(session.humanId) })
+            if (result is ApiClient.BatchResult.Unauthorized) {
+                session = session(host, forceRefresh = true)
+                result = api.submitBatch(host, session.token, batch.map { it.toMeasurement(session.humanId) })
+            }
+            when (result) {
+                is ApiClient.BatchResult.Success -> {
+                    val (a, r) = applyResult(batch, result)
+                    accepted += a
+                    rejected += r
+                }
+                ApiClient.BatchResult.Unauthorized -> return SyncOutcome.Failed(SyncFailure.AUTH_FAILED)
+                ApiClient.BatchResult.DeviceRejected -> return SyncOutcome.Failed(SyncFailure.DEVICE_REJECTED)
+                is ApiClient.BatchResult.BadRequest -> return SyncOutcome.Failed(SyncFailure.BAD_REQUEST)
+                is ApiClient.BatchResult.ServerError -> return SyncOutcome.Retry("HTTP ${result.code}")
+                is ApiClient.BatchResult.NetworkError -> return SyncOutcome.Retry(result.message)
+            }
+        }
+        return SyncOutcome.Success(accepted, rejected)
+    }
+
+    private fun session(host: String, forceRefresh: Boolean): Session {
+        val now = clock()
+        if (!forceRefresh && credentials.token.isNotEmpty() && credentials.humanId.isNotEmpty() &&
+            credentials.tokenExpiresAt - TOKEN_MARGIN_MS > now
+        ) {
+            return Session(credentials.token, credentials.humanId)
+        }
+        return when (val auth = api.authenticate(host, credentials.username, credentials.password, deviceGuid())) {
+            is ApiClient.AuthResult.Success -> {
+                credentials.token = auth.token
+                credentials.humanId = auth.humanId
+                credentials.tokenExpiresAt = now + auth.expiresInSec * 1_000
+                Session(auth.token, auth.humanId)
+            }
+            ApiClient.AuthResult.InvalidCredentials -> {
+                credentials.token = ""
+                throw Stop(SyncOutcome.Failed(SyncFailure.AUTH_FAILED))
+            }
+            is ApiClient.AuthResult.Failure -> throw Stop(SyncOutcome.Retry(auth.message))
+        }
+    }
+
+    /** Returns (synced count, rejected count). DUPLICATE counts as synced. */
+    private suspend fun applyResult(batch: List<UploadUnit>, result: ApiClient.BatchResult.Success): Pair<Int, Int> {
+        val byNormalized = batch.associateBy { ApiClient.normalizeGuid(it.guid!!) }
+        val synced = result.accepted.mapNotNull { byNormalized[ApiClient.normalizeGuid(it)]?.guid }.toMutableList()
+        var rejected = 0
+        for (r in result.rejected) {
+            val unit = byNormalized[ApiClient.normalizeGuid(r.guid)] ?: continue
+            if (r.code == "DUPLICATE") {
+                synced += unit.guid!!
+            } else {
+                dao.markRejected(unit.guid!!, listOfNotNull(r.code, r.detail).joinToString(": "))
+                rejected++
+            }
+        }
+        if (synced.isNotEmpty()) dao.markSynced(synced, clock())
+        return synced.size to rejected
+    }
+
+    private fun UploadUnit.toMeasurement(humanId: String) =
+        ApiClient.Measurement(guid!!, humanId, startMs, endMs, steps)
+
+    companion object {
+        const val CLOSE_DELAY_MS = 5 * 60_000L
+        const val TOKEN_MARGIN_MS = 60_000L
+        private val lock = Mutex()
+    }
+}
