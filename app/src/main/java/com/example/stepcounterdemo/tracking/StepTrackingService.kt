@@ -15,6 +15,8 @@ import android.util.Log
 import androidx.core.app.ServiceCompat
 import com.example.stepcounterdemo.StepCounterApplication
 import com.example.stepcounterdemo.data.StepDao
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,7 +38,10 @@ import java.time.ZoneId
  */
 class StepTrackingService : Service(), SensorEventListener {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            CoroutineExceptionHandler { _, e -> Log.e(TAG, "Tracking coroutine failed", e) }
+    )
     private val flushMutex = Mutex()
     private lateinit var dao: StepDao
     private lateinit var sensorManager: SensorManager
@@ -46,9 +51,11 @@ class StepTrackingService : Service(), SensorEventListener {
     private var latest: SensorReading? = null
     private var flushJob: Job? = null
     private var lastNotificationAt = 0L
+    private var bootCount = 0
 
     override fun onCreate() {
         super.onCreate()
+        bootCount = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
         dao = (application as StepCounterApplication).stepDao
         sensorManager = getSystemService(SensorManager::class.java)
         sensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
@@ -84,7 +91,7 @@ class StepTrackingService : Service(), SensorEventListener {
     override fun onSensorChanged(event: SensorEvent) {
         val elapsedMs = event.timestamp / 1_000_000L
         val wallMs = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - elapsedMs)
-        latest = SensorReading(event.values[0].toLong(), elapsedMs, wallMs, bootCount())
+        latest = SensorReading(event.values[0].toLong(), elapsedMs, wallMs, bootCount)
         if (flushJob?.isActive != true) {
             val debounce = if (TrackingController.uiVisible.value) LIVE_FLUSH_MS else BACKGROUND_FLUSH_MS
             flushJob = scope.launch {
@@ -96,18 +103,34 @@ class StepTrackingService : Service(), SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
 
-    private suspend fun flush() = flushMutex.withLock {
-        val reading = latest ?: return@withLock
-        val result = StepRecorder.record(reading, dao.getAnchor()?.toAnchor())
-        if (result.clamped) {
-            Log.w(
-                TAG,
-                "Implausible step delta clamped to ${StepRecorder.MAX_STEPS_PER_SECOND} steps/s " +
-                    "(window steps=${result.window?.steps})"
-            )
+    private suspend fun persistLatest() = flushMutex.withLock {
+        try {
+            val reading = latest ?: return@withLock
+            val result = StepRecorder.record(reading, dao.getAnchor()?.toAnchor())
+            if (result.clamped) {
+                Log.w(
+                    TAG,
+                    "Implausible step delta clamped to ${StepRecorder.MAX_STEPS_PER_SECOND} steps/s " +
+                        "(window steps=${result.window?.steps})"
+                )
+            }
+            dao.record(result.window?.toEntity(), result.anchor.toEntity())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to persist step reading", e)
         }
-        dao.record(result.window?.toEntity(), result.anchor.toEntity())
-        maybeUpdateNotification()
+    }
+
+    private suspend fun flush() {
+        persistLatest()
+        try {
+            maybeUpdateNotification()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to update notification", e)
+        }
     }
 
     private suspend fun maybeUpdateNotification() {
@@ -118,12 +141,16 @@ class StepTrackingService : Service(), SensorEventListener {
         TrackingNotifications.update(this, dao.sumStepsStartingFrom(midnight))
     }
 
-    private fun bootCount(): Int = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
-
     override fun onDestroy() {
-        if (::sensorManager.isInitialized) sensorManager.unregisterListener(this)
-        if (::dao.isInitialized) runBlocking { flush() }
         scope.cancel()
+        if (::sensorManager.isInitialized) sensorManager.unregisterListener(this)
+        if (::dao.isInitialized) {
+            try {
+                runBlocking { persistLatest() }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to persist step reading on destroy", e)
+            }
+        }
         super.onDestroy()
     }
 
