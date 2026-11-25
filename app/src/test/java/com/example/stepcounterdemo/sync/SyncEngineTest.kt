@@ -207,11 +207,24 @@ class SyncEngineTest {
     fun `concurrent runs send each window once`() = runTest {
         insertSeparated(now - 2 * hour, 30)
 
-        listOf(async { engine.run() }, async { engine.run() }).awaitAll()
+        val newGuid = { "00000000-0000-0000-0000-%012d".format(guidCounter.incrementAndGet()) }
+        val engineA = SyncEngine(dao, ApiClient(), credentials, { "dev-1" }, { now }, newGuid)
+        val engineB = SyncEngine(dao, ApiClient(), credentials, { "dev-1" }, { now }, newGuid)
+        listOf(async { engineA.run() }, async { engineB.run() }).awaitAll()
 
         val guids = fake.sentMeasurements().map { it.getString("guid") }
         assertEquals(30, guids.size)
         assertEquals(30, guids.toSet().size)
+    }
+
+    @Test
+    fun `429 on submit returns Retry and keeps windows pending`() = runTest {
+        insertContiguous(now - hour, 5)
+        val before = dao.observePendingCount().first()
+        fake.submitResponses += MockResponse().setResponseCode(429)
+
+        assertTrue(engine.run() is SyncOutcome.Retry)
+        assertEquals(before, dao.observePendingCount().first())
     }
 
     @Test
