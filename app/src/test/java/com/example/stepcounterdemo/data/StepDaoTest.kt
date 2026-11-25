@@ -98,4 +98,18 @@ class StepDaoTest {
         assertEquals(50L, dao.firstStartMs())
         assertEquals(1, dao.countWithBootCount(-1))
     }
+
+    @Test
+    fun `deleteAnchor removes the stored anchor`() = runTest {
+        dao.putAnchor(anchor(500))
+        dao.deleteAnchor()
+        assertNull(dao.getAnchor())
+    }
+
+    @Test
+    fun `recordAll stores all windows and the anchor`() = runTest {
+        dao.recordAll(listOf(w(0, 10), w(10, 20)), anchor(7))
+        assertEquals(2, dao.getOverlapping(0, 100).size)
+        assertEquals(7L, dao.getAnchor()?.lastTotal)
+    }
 }

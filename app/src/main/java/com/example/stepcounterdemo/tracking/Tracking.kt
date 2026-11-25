@@ -9,6 +9,7 @@ import android.hardware.SensorManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.stepcounterdemo.StepCounterApplication
+import kotlinx.coroutines.runBlocking
 
 enum class TrackingStatus { ACTIVE, PAUSED, NO_PERMISSION, NO_SENSOR }
 
@@ -34,8 +35,20 @@ object Tracking {
         prefs(context).edit().putBoolean(KEY_PAUSED, paused).apply()
         if (paused) {
             context.stopService(Intent(context, StepTrackingService::class.java))
+            deleteAnchor(context) // after the service's final flush, so steps since boot are not counted later
         } else {
+            deleteAnchor(context) // first reading after resume becomes a fresh baseline
             startIfAllowed(context)
+        }
+    }
+
+    /** Drops the stored sensor anchor so the next reading only establishes a new baseline. Completes before returning. */
+    private fun deleteAnchor(context: Context) {
+        val dao = (context.applicationContext as? StepCounterApplication)?.stepDao ?: return
+        try {
+            runBlocking { dao.deleteAnchor() }
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not delete sensor anchor", e)
         }
     }
 

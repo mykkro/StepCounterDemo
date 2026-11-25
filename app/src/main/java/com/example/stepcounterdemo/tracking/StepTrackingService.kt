@@ -30,7 +30,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
-import java.time.ZoneId
 
 /**
  * Always-on foreground service. Registers TYPE_STEP_COUNTER with a 5-minute hardware batch latency
@@ -47,8 +46,8 @@ class StepTrackingService : Service(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
     private var sensor: Sensor? = null
 
-    @Volatile
-    private var latest: SensorReading? = null
+    private val pendingLock = Any()
+    private val pending = mutableListOf<SensorReading>()
     private var flushJob: Job? = null
     private var lastNotificationAt = 0L
     private var bootCount = 0
@@ -82,6 +81,7 @@ class StepTrackingService : Service(), SensorEventListener {
 
     private fun registerSensor(live: Boolean) {
         val s = sensor ?: return
+        sensorManager.flush(this) // best effort: deliver batched events before switching modes
         sensorManager.unregisterListener(this)
         val latencyUs = if (live) 0 else MAX_REPORT_LATENCY_US
         sensorManager.registerListener(this, s, SensorManager.SENSOR_DELAY_NORMAL, latencyUs)
@@ -91,7 +91,7 @@ class StepTrackingService : Service(), SensorEventListener {
     override fun onSensorChanged(event: SensorEvent) {
         val elapsedMs = event.timestamp / 1_000_000L
         val wallMs = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - elapsedMs)
-        latest = SensorReading(event.values[0].toLong(), elapsedMs, wallMs, bootCount)
+        synchronized(pendingLock) { pending += SensorReading(event.values[0].toLong(), elapsedMs, wallMs, bootCount) }
         if (flushJob?.isActive != true) {
             val debounce = if (TrackingController.uiVisible.value) LIVE_FLUSH_MS else BACKGROUND_FLUSH_MS
             flushJob = scope.launch {
@@ -104,21 +104,26 @@ class StepTrackingService : Service(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
 
     private suspend fun persistLatest() = flushMutex.withLock {
+        val drained = synchronized(pendingLock) {
+            if (pending.isEmpty()) return@withLock
+            pending.toList().also { pending.clear() }
+        }
         try {
-            val reading = latest ?: return@withLock
-            val result = StepRecorder.record(reading, dao.getAnchor()?.toAnchor())
-            if (result.clamped) {
+            val result = StepRecorder.recordBatch(drained, dao.getAnchor()?.toAnchor())
+            if (result.clampedCount > 0) {
                 Log.w(
                     TAG,
                     "Implausible step delta clamped to ${StepRecorder.MAX_STEPS_PER_SECOND} steps/s " +
-                        "(window steps=${result.window?.steps})"
+                        "in ${result.clampedCount} reading(s)"
                 )
             }
-            dao.record(result.window?.toEntity(), result.anchor.toEntity())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to persist step reading", e)
+            val anchor = result.anchor ?: return@withLock
+            dao.recordAll(result.windows.map { it.toEntity() }, anchor.toEntity())
+        } catch (e: Throwable) {
+            // Put the readings back so the next flush retries them.
+            synchronized(pendingLock) { pending.addAll(0, drained) }
+            if (e is CancellationException) throw e
+            Log.e(TAG, "Failed to persist step readings", e)
         }
     }
 
@@ -137,8 +142,9 @@ class StepTrackingService : Service(), SensorEventListener {
         val now = SystemClock.elapsedRealtime()
         if (lastNotificationAt != 0L && now - lastNotificationAt < NOTIFICATION_INTERVAL_MS) return
         lastNotificationAt = now
-        val midnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        TrackingNotifications.update(this, dao.sumStepsStartingFrom(midnight))
+        val today = LocalDate.now()
+        val total = (application as StepCounterApplication).stats.hourlyRange(today, today).sumOf { it.steps.toLong() }
+        TrackingNotifications.update(this, total)
     }
 
     override fun onDestroy() {
@@ -146,7 +152,11 @@ class StepTrackingService : Service(), SensorEventListener {
         if (::sensorManager.isInitialized) sensorManager.unregisterListener(this)
         if (::dao.isInitialized) {
             try {
-                runBlocking { persistLatest() }
+                runBlocking {
+                    persistLatest()
+                    // Pausing: the final flush above ran after setPaused deleted the anchor, so drop it again.
+                    if (Tracking.isPaused(this@StepTrackingService)) dao.deleteAnchor()
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to persist step reading on destroy", e)
             }

@@ -29,6 +29,16 @@ abstract class StepDao {
         putAnchor(anchor)
     }
 
+    /** Atomically stores several windows together with the new anchor. */
+    @Transaction
+    open suspend fun recordAll(windows: List<StepWindowEntity>, anchor: SensorAnchorEntity) {
+        if (windows.isNotEmpty()) insertWindows(windows)
+        putAnchor(anchor)
+    }
+
+    @Query("DELETE FROM sensor_anchor")
+    abstract suspend fun deleteAnchor()
+
     @Query("SELECT * FROM step_window WHERE end_ms > :fromMs AND start_ms < :toMs ORDER BY start_ms")
     abstract fun observeOverlapping(fromMs: Long, toMs: Long): Flow<List<StepWindowEntity>>
 
