@@ -25,7 +25,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -87,7 +86,7 @@ fun AppRoot() {
         NavHost(navController, startDestination = TopDestination.TODAY.route, modifier = Modifier.padding(padding)) {
             composable(TopDestination.TODAY.route) { TodayScreen() }
             composable(TopDestination.HISTORY.route) { HistoryScreen() }
-            composable(TopDestination.SETTINGS.route) { SettingsScreen(onBack = {}, viewModel = viewModel()) }
+            composable(TopDestination.SETTINGS.route) { SettingsScreen() }
         }
     }
 }

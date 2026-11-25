@@ -54,4 +54,26 @@
     <string name="export_share">Sdílet</string>
     <string name="export_saved">Export uložen</string>
     <string name="export_failed">Export selhal</string>
+    <string name="section_tracking">Sledování</string>
+    <string name="section_goal">Denní cíl</string>
+    <string name="section_server">Server</string>
+    <string name="section_sync">Synchronizace</string>
+    <string name="section_export">Export</string>
+    <string name="section_language">Jazyk</string>
+    <string name="pause_tracking">Pozastavit počítání</string>
+    <string name="battery_ok">Optimalizace baterie je vypnutá ✓</string>
+    <string name="battery_optimized_warning">Optimalizace baterie může zastavit počítání kroků.</string>
+    <string name="fix">Opravit</string>
+    <string name="goal_enabled">Zobrazovat denní cíl</string>
+    <string name="goal_value">Cíl (kroků)</string>
+    <string name="settings_saved">Uloženo</string>
+    <string name="sync_now">Synchronizovat nyní</string>
+    <string name="sync_last_success">Poslední úspěšná: %1$s</string>
+    <string name="sync_never">Zatím nesynchronizováno</string>
+    <string name="sync_pending">Čeká na odeslání: %1$d</string>
+    <string name="sync_rejected">Odmítnuto serverem: %1$d</string>
+    <string name="sync_error_network">Chyba sítě: %1$s</string>
+    <string name="sync_error_incompatible">Nekompatibilní verze serveru</string>
+    <string name="sync_bad_request">Server odmítl požadavek</string>
+    <string name="export_all">Exportovat vše (CSV)</string>
 </resources>

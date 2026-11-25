@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.stepcounterdemo.StepCounterApplication
 import com.example.stepcounterdemo.stats.HourBucket
+import com.example.stepcounterdemo.sync.SyncStatus
+import com.example.stepcounterdemo.tracking.PowerUtils
 import com.example.stepcounterdemo.tracking.Tracking
 import com.example.stepcounterdemo.tracking.TrackingStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -32,8 +34,18 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
     private val _notificationsEnabled = MutableStateFlow(true)
     val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled
 
+    val syncStatus: StateFlow<SyncStatus> = app.syncStatus.status
+
+    private val _batteryOptimized = MutableStateFlow(false)
+    val batteryOptimized: StateFlow<Boolean> = _batteryOptimized
+
+    private val _syncConfigured = MutableStateFlow(false)
+    val syncConfigured: StateFlow<Boolean> = _syncConfigured
+
     fun refresh() {
         _status.value = Tracking.status(app)
         _notificationsEnabled.value = NotificationManagerCompat.from(app).areNotificationsEnabled()
+        _batteryOptimized.value = !PowerUtils.isIgnoringBatteryOptimizations(app)
+        _syncConfigured.value = app.credentials.hasCredentials()
     }
 }

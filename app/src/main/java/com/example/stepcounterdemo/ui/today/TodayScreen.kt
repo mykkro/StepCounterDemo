@@ -34,6 +34,8 @@ import com.example.stepcounterdemo.ui.components.BarChart
 import com.example.stepcounterdemo.ui.components.BarEntry
 import com.example.stepcounterdemo.ui.components.Banner
 import com.example.stepcounterdemo.ui.components.formatSteps
+import com.example.stepcounterdemo.ui.components.syncStatusText
+import com.example.stepcounterdemo.tracking.PowerUtils
 
 @Composable
 fun TodayScreen(viewModel: TodayViewModel = viewModel()) {
@@ -41,6 +43,9 @@ fun TodayScreen(viewModel: TodayViewModel = viewModel()) {
     val goal by viewModel.goal.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsStateWithLifecycle()
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
+    val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
+    val batteryOptimized by viewModel.batteryOptimized.collectAsStateWithLifecycle()
+    val syncConfigured by viewModel.syncConfigured.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     LifecycleResumeEffect(Unit) {
@@ -75,6 +80,11 @@ fun TodayScreen(viewModel: TodayViewModel = viewModel()) {
             else -> Unit
         }
         if (status == TrackingStatus.ACTIVE && !notificationsEnabled) Banner(R.string.status_notifications_off)
+        if (status == TrackingStatus.ACTIVE && batteryOptimized) {
+            Banner(R.string.battery_optimized_warning, R.string.fix) {
+                context.startActivity(PowerUtils.requestIgnoreIntent(context))
+            }
+        }
 
         StepTotal(total, goal)
 
@@ -88,6 +98,13 @@ fun TodayScreen(viewModel: TodayViewModel = viewModel()) {
             labelEvery = 6,
             modifier = Modifier.fillMaxWidth().height(220.dp)
         )
+        if (syncConfigured) {
+            Text(
+                syncStatusText(syncStatus),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

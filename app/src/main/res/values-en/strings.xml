@@ -54,4 +54,26 @@
     <string name="export_share">Share</string>
     <string name="export_saved">Export saved</string>
     <string name="export_failed">Export failed</string>
+    <string name="section_tracking">Tracking</string>
+    <string name="section_goal">Daily goal</string>
+    <string name="section_server">Server</string>
+    <string name="section_sync">Sync</string>
+    <string name="section_export">Export</string>
+    <string name="section_language">Language</string>
+    <string name="pause_tracking">Pause tracking</string>
+    <string name="battery_ok">Battery optimisation is off ✓</string>
+    <string name="battery_optimized_warning">Battery optimisation may stop step tracking.</string>
+    <string name="fix">Fix</string>
+    <string name="goal_enabled">Show daily goal</string>
+    <string name="goal_value">Goal (steps)</string>
+    <string name="settings_saved">Saved</string>
+    <string name="sync_now">Sync now</string>
+    <string name="sync_last_success">Last success: %1$s</string>
+    <string name="sync_never">Not synced yet</string>
+    <string name="sync_pending">Pending: %1$d</string>
+    <string name="sync_rejected">Rejected by server: %1$d</string>
+    <string name="sync_error_network">Network error: %1$s</string>
+    <string name="sync_error_incompatible">Incompatible server version</string>
+    <string name="sync_bad_request">Server rejected the request</string>
+    <string name="export_all">Export all (CSV)</string>
 </resources>
