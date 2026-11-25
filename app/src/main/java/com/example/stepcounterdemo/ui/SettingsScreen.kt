@@ -75,7 +75,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
         SwitchRow(R.string.pause_tracking, paused, viewModel::setPaused)
         if (batteryOptimized) {
             Banner(R.string.battery_optimized_warning, R.string.fix) {
-                context.startActivity(PowerUtils.requestIgnoreIntent(context))
+                PowerUtils.openBatterySettings(context)
             }
         } else {
             Text(stringResource(R.string.battery_ok), style = MaterialTheme.typography.bodySmall)

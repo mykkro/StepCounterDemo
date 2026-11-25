@@ -64,7 +64,7 @@ fun CsvExportDialog(from: LocalDate, to: LocalDate, onDismiss: () -> Unit) {
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(stringResource(R.string.export_csv)) },
         text = {
             Column {
@@ -99,7 +99,7 @@ fun CsvExportDialog(from: LocalDate, to: LocalDate, onDismiss: () -> Unit) {
                         if (result.isSuccess) onDismiss() else toast(context, R.string.export_failed)
                     }
                 }) { Text(stringResource(R.string.export_share)) }
-                TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
+                TextButton(enabled = !busy, onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
             }
         }
     )

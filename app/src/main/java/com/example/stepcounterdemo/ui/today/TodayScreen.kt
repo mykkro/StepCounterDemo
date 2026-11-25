@@ -82,7 +82,7 @@ fun TodayScreen(viewModel: TodayViewModel = viewModel()) {
         if (status == TrackingStatus.ACTIVE && !notificationsEnabled) Banner(R.string.status_notifications_off)
         if (status == TrackingStatus.ACTIVE && batteryOptimized) {
             Banner(R.string.battery_optimized_warning, R.string.fix) {
-                context.startActivity(PowerUtils.requestIgnoreIntent(context))
+                PowerUtils.openBatterySettings(context)
             }
         }
 

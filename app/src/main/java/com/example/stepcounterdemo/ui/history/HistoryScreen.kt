@@ -125,7 +125,8 @@ fun HistoryScreen(viewModel: HistoryViewModel = viewModel()) {
     }
 
     if (showExport) {
-        CsvExportDialog(state.from, state.to, onDismiss = { showExport = false })
+        val (exportFrom, exportTo) = Periods.period(selection.tab, selection.date, selection.rangeFrom, selection.rangeTo)
+        CsvExportDialog(exportFrom, exportTo, onDismiss = { showExport = false })
     }
 }
 
