@@ -33,11 +33,6 @@
         </activity>
 
         <service
-            android:name=".service.StepCounterService"
-            android:foregroundServiceType="health"
-            android:exported="false" />
-
-        <service
             android:name=".tracking.StepTrackingService"
             android:foregroundServiceType="health"
             android:exported="false" />

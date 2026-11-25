@@ -26,4 +26,13 @@
     <string name="navigate_back">Zpět</string>
     <string name="notification_channel_name">Počítání kroků</string>
     <string name="notification_today_steps">Dnes %1$d kroků</string>
+    <string name="nav_today">Dnes</string>
+    <string name="nav_settings">Nastavení</string>
+    <string name="today_hourly_title">Po hodinách</string>
+    <string name="goal_progress">%1$d %% denního cíle</string>
+    <string name="status_no_sensor">Toto zařízení nemá hardwarový krokoměr.</string>
+    <string name="status_no_permission">Chybí oprávnění Fyzická aktivita – kroky se nepočítají.</string>
+    <string name="status_paused">Počítání kroků je pozastaveno.</string>
+    <string name="status_notifications_off">Oznámení jsou vypnutá – sledování běží, ale není vidět.</string>
+    <string name="open_settings">Otevřít nastavení</string>
 </resources>

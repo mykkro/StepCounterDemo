@@ -26,4 +26,13 @@
     <string name="navigate_back">Navigate back</string>
     <string name="notification_channel_name">Step tracking</string>
     <string name="notification_today_steps">%1$d steps today</string>
+    <string name="nav_today">Today</string>
+    <string name="nav_settings">Settings</string>
+    <string name="today_hourly_title">By hour</string>
+    <string name="goal_progress">%1$d%% of daily goal</string>
+    <string name="status_no_sensor">This device has no hardware step counter.</string>
+    <string name="status_no_permission">Physical activity permission missing – steps are not being counted.</string>
+    <string name="status_paused">Step tracking is paused.</string>
+    <string name="status_notifications_off">Notifications are off – tracking runs but is not visible.</string>
+    <string name="open_settings">Open settings</string>
 </resources>
