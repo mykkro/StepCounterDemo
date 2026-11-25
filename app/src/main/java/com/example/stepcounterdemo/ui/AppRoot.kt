@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -32,10 +33,12 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.stepcounterdemo.R
 import com.example.stepcounterdemo.tracking.Tracking
+import com.example.stepcounterdemo.ui.history.HistoryScreen
 import com.example.stepcounterdemo.ui.today.TodayScreen
 
 enum class TopDestination(val route: String, @StringRes val label: Int, val icon: ImageVector) {
     TODAY("today", R.string.nav_today, Icons.Filled.Home),
+    HISTORY("history", R.string.nav_history, Icons.Filled.DateRange),
     SETTINGS("settings", R.string.nav_settings, Icons.Filled.Settings),
 }
 
@@ -83,6 +86,7 @@ fun AppRoot() {
     ) { padding ->
         NavHost(navController, startDestination = TopDestination.TODAY.route, modifier = Modifier.padding(padding)) {
             composable(TopDestination.TODAY.route) { TodayScreen() }
+            composable(TopDestination.HISTORY.route) { HistoryScreen() }
             composable(TopDestination.SETTINGS.route) { SettingsScreen(onBack = {}, viewModel = viewModel()) }
         }
     }

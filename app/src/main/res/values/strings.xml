@@ -28,6 +28,17 @@
     <string name="notification_today_steps">Dnes %1$d kroků</string>
     <string name="nav_today">Dnes</string>
     <string name="nav_settings">Nastavení</string>
+    <string name="nav_history">Historie</string>
+    <string name="tab_day">Den</string>
+    <string name="tab_week">Týden</string>
+    <string name="tab_month">Měsíc</string>
+    <string name="tab_range">Rozsah</string>
+    <string name="summary_total">Celkem</string>
+    <string name="summary_average">Průměr/den</string>
+    <string name="summary_best">Nejlepší den</string>
+    <string name="summary_peak_hour">Nejaktivnější hodina</string>
+    <string name="previous_period">Předchozí</string>
+    <string name="next_period">Další</string>
     <string name="today_hourly_title">Po hodinách</string>
     <string name="goal_progress">%1$d %% denního cíle</string>
     <string name="status_no_sensor">Toto zařízení nemá hardwarový krokoměr.</string>
