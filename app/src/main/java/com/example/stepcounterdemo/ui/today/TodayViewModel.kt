@@ -46,6 +46,6 @@ class TodayViewModel(application: Application) : AndroidViewModel(application) {
         _status.value = Tracking.status(app)
         _notificationsEnabled.value = NotificationManagerCompat.from(app).areNotificationsEnabled()
         _batteryOptimized.value = !PowerUtils.isIgnoringBatteryOptimizations(app)
-        _syncConfigured.value = app.credentials.hasCredentials()
+        _syncConfigured.value = app.credentials.let { it.hasCredentials() || it.needsReentry }
     }
 }

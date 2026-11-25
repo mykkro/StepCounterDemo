@@ -41,6 +41,7 @@ class SyncEngine(
     }
 
     private suspend fun runLocked(): SyncOutcome {
+        if (credentials.needsReentry) return SyncOutcome.Failed(SyncFailure.AUTH_FAILED)
         if (!credentials.hasCredentials()) return SyncOutcome.NotConfigured
         val host = credentials.host
 

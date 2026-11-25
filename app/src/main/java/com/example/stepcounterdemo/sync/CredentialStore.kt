@@ -1,8 +1,11 @@
 package com.example.stepcounterdemo.sync
 
 import android.content.SharedPreferences
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.util.Log
+import java.security.UnrecoverableKeyException
 import java.util.Base64
+import javax.crypto.AEADBadTagException
 
 /** Server settings. Password and JWT are encrypted; host, username and humanId are plain. */
 class CredentialStore(
@@ -27,7 +30,14 @@ class CredentialStore(
 
     var password: String
         get() = readSecret(K_PASSWORD_ENC)
-        set(value) = writeSecret(K_PASSWORD_ENC, value)
+        set(value) {
+            writeSecret(K_PASSWORD_ENC, value)
+            if (value.isNotEmpty()) prefs.edit().remove(K_NEEDS_REENTRY).apply()
+        }
+
+    /** True after a permanent decryption failure wiped the secrets; the user must re-enter the password. */
+    val needsReentry: Boolean
+        get() = prefs.getBoolean(K_NEEDS_REENTRY, false)
 
     var token: String
         get() = readSecret(K_TOKEN_ENC)
@@ -51,8 +61,13 @@ class CredentialStore(
         return try {
             String(cipher.decrypt(Base64.getDecoder().decode(stored)), Charsets.UTF_8)
         } catch (e: Exception) {
-            Log.w(TAG, "Stored secret cannot be decrypted; clearing credentials", e)
-            clearSecrets()
+            if (isPermanentFailure(e)) {
+                Log.w(TAG, "Stored secret is permanently undecryptable; clearing credentials", e)
+                clearSecrets()
+                prefs.edit().putBoolean(K_NEEDS_REENTRY, true).apply()
+            } else {
+                Log.w(TAG, "Stored secret could not be decrypted (transient?); keeping it", e)
+            }
             ""
         }
     }
@@ -67,6 +82,21 @@ class CredentialStore(
     }
 
     companion object {
+        private const val K_NEEDS_REENTRY = "credentials_need_reentry"
+
+        /** Failures that will never succeed on retry (wrong/invalidated/missing key). */
+        fun isPermanentFailure(e: Throwable?): Boolean {
+            var t = e
+            var depth = 0
+            while (t != null && depth++ < 8) {
+                if (t is AEADBadTagException || t is KeyPermanentlyInvalidatedException ||
+                    t is UnrecoverableKeyException || t is KeyMissingException
+                ) return true
+                t = t.cause
+            }
+            return false
+        }
+
         private const val TAG = "CredentialStore"
         private const val K_HOST = "server_host"
         private const val K_USERNAME = "server_username"

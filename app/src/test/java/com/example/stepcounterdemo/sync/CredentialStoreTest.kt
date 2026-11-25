@@ -62,4 +62,56 @@ class CredentialStoreTest {
         assertEquals("", withOtherKey.password)
         assertFalse(prefs.contains("server_password_enc"))
     }
+
+    private class ThrowingCipher(private val error: Exception) : SecretCipher {
+        override fun encrypt(plain: ByteArray): ByteArray = TestCipher().encrypt(plain)
+        override fun decrypt(data: ByteArray): ByteArray = throw error
+    }
+
+    @Test
+    fun `permanent decryption failure clears secrets and requires re-entry`() {
+        CredentialStore(prefs, TestCipher()).password = "p"
+        val store = CredentialStore(prefs, TestCipher())
+        assertFalse(store.needsReentry)
+
+        assertEquals("", store.password)
+
+        assertTrue(store.needsReentry)
+        assertFalse(prefs.contains("server_password_enc"))
+    }
+
+    @Test
+    fun `transient decryption failure does not clear secrets`() {
+        CredentialStore(prefs, TestCipher()).password = "p"
+        val store = CredentialStore(prefs, ThrowingCipher(RuntimeException("keystore busy")))
+
+        assertEquals("", store.password)
+
+        assertFalse(store.needsReentry)
+        assertTrue(prefs.contains("server_password_enc"))
+    }
+
+    @Test
+    fun `isPermanentFailure classifies exceptions`() {
+        assertTrue(CredentialStore.isPermanentFailure(javax.crypto.AEADBadTagException()))
+        assertTrue(CredentialStore.isPermanentFailure(java.security.UnrecoverableKeyException()))
+        assertTrue(CredentialStore.isPermanentFailure(android.security.keystore.KeyPermanentlyInvalidatedException()))
+        assertTrue(CredentialStore.isPermanentFailure(KeyMissingException("gone")))
+        assertTrue(CredentialStore.isPermanentFailure(RuntimeException(javax.crypto.AEADBadTagException())))
+        assertFalse(CredentialStore.isPermanentFailure(RuntimeException("x")))
+        assertFalse(CredentialStore.isPermanentFailure(IllegalStateException("x")))
+    }
+
+    @Test
+    fun `setting a password clears the re-entry flag`() {
+        CredentialStore(prefs, TestCipher()).password = "p"
+        val store = CredentialStore(prefs, TestCipher())
+        store.password
+        assertTrue(store.needsReentry)
+
+        store.password = "new"
+
+        assertFalse(store.needsReentry)
+        assertEquals("new", store.password)
+    }
 }

@@ -128,6 +128,18 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `needs re-entry fails with AUTH_FAILED and makes no request`() = runTest {
+        val prefs = ApplicationProvider.getApplicationContext<Context>()
+            .getSharedPreferences("sync_test", Context.MODE_PRIVATE)
+        val wrongKeyStore = CredentialStore(prefs, TestCipher())
+        assertEquals("", wrongKeyStore.password) // AEAD failure: permanent, sets the flag
+        assertTrue(wrongKeyStore.needsReentry)
+
+        assertEquals(SyncOutcome.Failed(SyncFailure.AUTH_FAILED), SyncEngine(dao, ApiClient(), wrongKeyStore, { "device-guid" }).run())
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
     fun `contiguous small windows are sent as one measurement and marked synced`() = runTest {
         val t0 = now - hour
         insertContiguous(t0, 5)
