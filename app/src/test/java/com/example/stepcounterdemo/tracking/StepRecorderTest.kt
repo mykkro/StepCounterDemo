@@ -1,7 +1,9 @@
 package com.example.stepcounterdemo.tracking
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StepRecorderTest {
@@ -24,6 +26,7 @@ class StepRecorderTest {
         val r = StepRecorder.record(reading(600, 310_000, 1_300_000), anchor(500, 10_000, 1_000_000))
         assertEquals(RecordedWindow(1_000_000, 1_300_000, 100, 1), r.window)
         assertEquals(anchor(600, 310_000, 1_300_000), r.anchor)
+        assertFalse(r.clamped)
     }
 
     @Test
@@ -50,6 +53,7 @@ class StepRecorderTest {
     fun `reboot window never starts before the previous anchor`() {
         val r = StepRecorder.record(reading(120, 60_000, 2_000_000, boot = 2), anchor(9_000, 5_000_000, 1_990_000, boot = 1))
         assertEquals(RecordedWindow(1_990_000, 2_000_000, 50, 2), r.window)
+        assertTrue(r.clamped)
     }
 
     @Test
@@ -70,6 +74,7 @@ class StepRecorderTest {
     fun `implausible delta is clamped to max rate`() {
         val r = StepRecorder.record(reading(10_000, 60_000, 60_000), anchor(0, 0, 0))
         assertEquals(300, r.window!!.steps)
+        assertTrue(r.clamped)
     }
 
     @Test
