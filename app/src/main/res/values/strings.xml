@@ -24,4 +24,6 @@
     <string name="sync_device_rejected">Zařízení zamítnuto serverem</string>
     <string name="settings_api_incompatible">Server API %s není podporováno (vyžadováno ≥ 1.0)</string>
     <string name="navigate_back">Zpět</string>
+    <string name="notification_channel_name">Počítání kroků</string>
+    <string name="notification_today_steps">Dnes %1$d kroků</string>
 </resources>

@@ -1,0 +1,137 @@
+package com.example.stepcounterdemo.tracking
+
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import androidx.core.app.ServiceCompat
+import com.example.stepcounterdemo.StepCounterApplication
+import com.example.stepcounterdemo.data.StepDao
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.LocalDate
+import java.time.ZoneId
+
+/**
+ * Always-on foreground service. Registers TYPE_STEP_COUNTER with a 5-minute hardware batch latency
+ * (0 while UI is visible), debounces readings and persists them through [StepRecorder].
+ */
+class StepTrackingService : Service(), SensorEventListener {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val flushMutex = Mutex()
+    private lateinit var dao: StepDao
+    private lateinit var sensorManager: SensorManager
+    private var sensor: Sensor? = null
+
+    @Volatile
+    private var latest: SensorReading? = null
+    private var flushJob: Job? = null
+    private var lastNotificationAt = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        dao = (application as StepCounterApplication).stepDao
+        sensorManager = getSystemService(SensorManager::class.java)
+        sensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
+
+        TrackingNotifications.createChannel(this)
+        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH else 0
+        try {
+            ServiceCompat.startForeground(this, TrackingNotifications.NOTIFICATION_ID, TrackingNotifications.build(this, null), type)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "startForeground failed (permission revoked?)", e)
+            stopSelf()
+            return
+        }
+        if (sensor == null) {
+            stopSelf()
+            return
+        }
+        TrackingController.uiVisible.onEach { visible -> registerSensor(visible) }.launchIn(scope)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun registerSensor(live: Boolean) {
+        val s = sensor ?: return
+        sensorManager.unregisterListener(this)
+        val latencyUs = if (live) 0 else MAX_REPORT_LATENCY_US
+        sensorManager.registerListener(this, s, SensorManager.SENSOR_DELAY_NORMAL, latencyUs)
+        if (live) sensorManager.flush(this)
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        val elapsedMs = event.timestamp / 1_000_000L
+        val wallMs = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - elapsedMs)
+        latest = SensorReading(event.values[0].toLong(), elapsedMs, wallMs, bootCount())
+        if (flushJob?.isActive != true) {
+            val debounce = if (TrackingController.uiVisible.value) LIVE_FLUSH_MS else BACKGROUND_FLUSH_MS
+            flushJob = scope.launch {
+                delay(debounce)
+                flush()
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
+
+    private suspend fun flush() = flushMutex.withLock {
+        val reading = latest ?: return@withLock
+        val result = StepRecorder.record(reading, dao.getAnchor()?.toAnchor())
+        if (result.clamped) {
+            Log.w(
+                TAG,
+                "Implausible step delta clamped to ${StepRecorder.MAX_STEPS_PER_SECOND} steps/s " +
+                    "(window steps=${result.window?.steps})"
+            )
+        }
+        dao.record(result.window?.toEntity(), result.anchor.toEntity())
+        maybeUpdateNotification()
+    }
+
+    private suspend fun maybeUpdateNotification() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastNotificationAt != 0L && now - lastNotificationAt < NOTIFICATION_INTERVAL_MS) return
+        lastNotificationAt = now
+        val midnight = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        TrackingNotifications.update(this, dao.sumStepsStartingFrom(midnight))
+    }
+
+    private fun bootCount(): Int = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
+
+    override fun onDestroy() {
+        if (::sensorManager.isInitialized) sensorManager.unregisterListener(this)
+        if (::dao.isInitialized) runBlocking { flush() }
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "StepTrackingService"
+        private const val MAX_REPORT_LATENCY_US = 300_000_000 // 5 min
+        private const val LIVE_FLUSH_MS = 2_000L
+        private const val BACKGROUND_FLUSH_MS = 60_000L
+        private const val NOTIFICATION_INTERVAL_MS = 60_000L
+    }
+}

@@ -24,4 +24,6 @@
     <string name="sync_device_rejected">Device rejected by server</string>
     <string name="settings_api_incompatible">Server API %s is not supported (required ≥ 1.0)</string>
     <string name="navigate_back">Navigate back</string>
+    <string name="notification_channel_name">Step tracking</string>
+    <string name="notification_today_steps">%1$d steps today</string>
 </resources>
