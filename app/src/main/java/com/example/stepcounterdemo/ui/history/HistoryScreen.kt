@@ -17,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -41,6 +42,7 @@ import com.example.stepcounterdemo.ui.components.RangePickerDialog
 import com.example.stepcounterdemo.ui.components.SingleDatePickerDialog
 import com.example.stepcounterdemo.ui.components.formatDateMedium
 import com.example.stepcounterdemo.ui.components.formatSteps
+import com.example.stepcounterdemo.ui.export.CsvExportDialog
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -50,6 +52,7 @@ fun HistoryScreen(viewModel: HistoryViewModel = viewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val goal by viewModel.goal.collectAsStateWithLifecycle()
     var showPicker by remember { mutableStateOf(false) }
+    var showExport by remember { mutableStateOf(false) }
     val selection = state.selection
     val today = viewModel.today()
 
@@ -106,8 +109,8 @@ fun HistoryScreen(viewModel: HistoryViewModel = viewModel()) {
                 )
             }
             if (selection.tab == HistoryTab.RANGE) {
-                Column(Modifier.fillMaxWidth()) {
-                    // RANGE_ACTIONS: Task 12 adds the CSV export button here.
+                OutlinedButton(onClick = { showExport = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.export_csv))
                 }
             }
         }
@@ -119,6 +122,10 @@ fun HistoryScreen(viewModel: HistoryViewModel = viewModel()) {
         } else {
             SingleDatePickerDialog(selection.date, onDismiss = { showPicker = false }, onConfirm = viewModel::setDate)
         }
+    }
+
+    if (showExport) {
+        CsvExportDialog(state.from, state.to, onDismiss = { showExport = false })
     }
 }
 

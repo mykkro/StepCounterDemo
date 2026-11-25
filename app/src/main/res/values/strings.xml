@@ -46,4 +46,12 @@
     <string name="status_paused">Počítání kroků je pozastaveno.</string>
     <string name="status_notifications_off">Oznámení jsou vypnutá – sledování běží, ale není vidět.</string>
     <string name="open_settings">Otevřít nastavení</string>
+    <string name="export_csv">Export CSV</string>
+    <string name="export_hourly">Po hodinách</string>
+    <string name="export_daily">Po dnech</string>
+    <string name="export_raw">Surová okna</string>
+    <string name="export_save">Uložit…</string>
+    <string name="export_share">Sdílet</string>
+    <string name="export_saved">Export uložen</string>
+    <string name="export_failed">Export selhal</string>
 </resources>

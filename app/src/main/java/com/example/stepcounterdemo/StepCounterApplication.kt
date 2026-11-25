@@ -9,6 +9,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.example.stepcounterdemo.data.AppDatabase
 import com.example.stepcounterdemo.data.LegacyMigrator
 import com.example.stepcounterdemo.data.StepDao
+import com.example.stepcounterdemo.export.CsvExportService
 import com.example.stepcounterdemo.settings.AppSettings
 import com.example.stepcounterdemo.stats.StatsRepository
 import com.example.stepcounterdemo.tracking.TrackingController
@@ -22,6 +23,7 @@ class StepCounterApplication : Application() {
     val stepDao: StepDao get() = database.stepDao()
     val stats: StatsRepository by lazy { StatsRepository(stepDao) }
     val settings: AppSettings by lazy { AppSettings(prefs) }
+    val csvExport: CsvExportService by lazy { CsvExportService(stats) }
     val syncRepository: SyncRepository by lazy { SyncRepository() }
     val deviceGuid: String get() = prefs.getString(KEY_DEVICE_GUID, "") ?: ""
 
