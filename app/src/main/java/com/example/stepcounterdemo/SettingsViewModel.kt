@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.stepcounterdemo.sync.ApiClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,24 +34,17 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun testConnection() {
         viewModelScope.launch(Dispatchers.IO) {
             _testState.value = TestState.Loading
-            try {
-                val versionResult = app.syncRepository.checkApiVersion(host.trim())
-                if (versionResult is SyncRepository.VersionCheckResult.Incompatible) {
-                    _testState.value = TestState.Failure(
-                        app.getString(R.string.settings_api_incompatible, versionResult.serverVersion)
-                    )
-                    return@launch
-                }
-                if (versionResult is SyncRepository.VersionCheckResult.Failure) {
-                    _testState.value = TestState.Failure(versionResult.message)
-                    return@launch
-                }
-                _testState.value = when (val result = app.syncRepository.authenticate(host.trim(), username.trim(), password, app.deviceGuid)) {
-                    is SyncRepository.AuthResult.Success -> TestState.Success
-                    is SyncRepository.AuthResult.Failure -> TestState.Failure(result.message)
-                }
-            } catch (e: Exception) {
-                _testState.value = TestState.Failure(e.message ?: "Unexpected error")
+            val h = host.trim()
+            _testState.value = when (val v = app.apiClient.checkApiVersion(h)) {
+                is ApiClient.VersionResult.Incompatible ->
+                    TestState.Failure(app.getString(R.string.settings_api_incompatible, v.serverVersion))
+                is ApiClient.VersionResult.Failure -> TestState.Failure(v.message)
+                ApiClient.VersionResult.Compatible ->
+                    when (val a = app.apiClient.authenticate(h, username.trim(), password, app.deviceGuid)) {
+                        is ApiClient.AuthResult.Success -> TestState.Success
+                        ApiClient.AuthResult.InvalidCredentials -> TestState.Failure(app.getString(R.string.sync_auth_failed))
+                        is ApiClient.AuthResult.Failure -> TestState.Failure(a.message)
+                    }
             }
         }
     }

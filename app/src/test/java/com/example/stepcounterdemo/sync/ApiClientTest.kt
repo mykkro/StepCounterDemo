@@ -1,0 +1,119 @@
+package com.example.stepcounterdemo.sync
+
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class ApiClientTest {
+
+    private lateinit var server: MockWebServer
+    private lateinit var host: String
+    private val api = ApiClient()
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.start()
+        host = server.url("/").toString().trimEnd('/')
+    }
+
+    @After
+    fun tearDown() = server.shutdown()
+
+    private val m = ApiClient.Measurement("2a3f8c1d-45e6-7890-12ab-34cd56ef7890", "human-1", 1_000, 2_000, 42)
+
+    @Test
+    fun `version 1_0 and newer are compatible, older is not`() {
+        server.enqueue(MockResponse().setBody("""{"api":"stepcounter","version":"1.0"}"""))
+        server.enqueue(MockResponse().setBody("""{"version":"2.3"}"""))
+        server.enqueue(MockResponse().setBody("""{"version":"0.9"}"""))
+
+        assertEquals(ApiClient.VersionResult.Compatible, api.checkApiVersion(host))
+        assertEquals(ApiClient.VersionResult.Compatible, api.checkApiVersion(host))
+        assertEquals(ApiClient.VersionResult.Incompatible("0.9"), api.checkApiVersion(host))
+        assertEquals("/api/devices/stepcounter/version", server.takeRequest().path)
+    }
+
+    @Test
+    fun `version check on unreachable host fails`() {
+        server.shutdown()
+        assertTrue(api.checkApiVersion(host) is ApiClient.VersionResult.Failure)
+    }
+
+    @Test
+    fun `authenticate parses token, sub and lifetime`() {
+        val jwt = fakeJwt("human-1")
+        server.enqueue(MockResponse().setBody("""{"token":"$jwt","session_guid":"s","expires_in":3600}"""))
+
+        val result = api.authenticate(host, "user", "pass", "dev-1")
+
+        assertEquals(ApiClient.AuthResult.Success(jwt, "human-1", 3600), result)
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals("stepcounter", body.getString("device_type"))
+        assertEquals("dev-1", body.getString("device_guid"))
+    }
+
+    @Test
+    fun `authenticate 401 is InvalidCredentials, 500 is Failure`() {
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(MockResponse().setResponseCode(500))
+
+        assertEquals(ApiClient.AuthResult.InvalidCredentials, api.authenticate(host, "u", "p", "d"))
+        assertTrue(api.authenticate(host, "u", "p", "d") is ApiClient.AuthResult.Failure)
+    }
+
+    @Test
+    fun `submitBatch sends measurements with bearer token`() {
+        server.enqueue(MockResponse().setBody("""{"accepted":[],"rejected":[]}"""))
+
+        api.submitBatch(host, "tok", listOf(m))
+
+        val request = server.takeRequest()
+        assertEquals("/api/devices/measurements/stepcounter", request.path)
+        assertEquals("Bearer tok", request.getHeader("Authorization"))
+        val sent = JSONObject(request.body.readUtf8()).getJSONArray("measurements").getJSONObject(0)
+        assertEquals(m.guid, sent.getString("guid"))
+        assertEquals("human-1", sent.getString("humanId"))
+        assertEquals(1_000L, sent.getLong("startTime"))
+        assertEquals(2_000L, sent.getLong("endTime"))
+        assertEquals(42, sent.getInt("stepCount"))
+    }
+
+    @Test
+    fun `submitBatch parses accepted and rejected lists`() {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"accepted":["2a3f8c1d45e6789012ab34cd56ef7890"],
+                   "rejected":[{"guid":"g-3","error":"DUPLICATE"},{"guid":"g-4","error":"MALFORMED","detail":"bad"}]}"""
+            )
+        )
+
+        val result = api.submitBatch(host, "tok", listOf(m)) as ApiClient.BatchResult.Success
+
+        assertEquals(setOf("2a3f8c1d45e6789012ab34cd56ef7890"), result.accepted)
+        assertEquals(
+            listOf(ApiClient.Rejection("g-3", "DUPLICATE", null), ApiClient.Rejection("g-4", "MALFORMED", "bad")),
+            result.rejected
+        )
+    }
+
+    @Test
+    fun `submitBatch maps HTTP errors`() {
+        listOf(401, 403, 400, 503).forEach { server.enqueue(MockResponse().setResponseCode(it)) }
+
+        assertEquals(ApiClient.BatchResult.Unauthorized, api.submitBatch(host, "t", listOf(m)))
+        assertEquals(ApiClient.BatchResult.DeviceRejected, api.submitBatch(host, "t", listOf(m)))
+        assertEquals(ApiClient.BatchResult.BadRequest(400), api.submitBatch(host, "t", listOf(m)))
+        assertEquals(ApiClient.BatchResult.ServerError(503), api.submitBatch(host, "t", listOf(m)))
+    }
+
+    @Test
+    fun `normalizeGuid strips dashes and lowercases`() {
+        assertEquals("2a3f8c1d45e6789012ab34cd56ef7890", ApiClient.normalizeGuid("2A3F8C1D-45E6-7890-12AB-34CD56EF7890"))
+    }
+}

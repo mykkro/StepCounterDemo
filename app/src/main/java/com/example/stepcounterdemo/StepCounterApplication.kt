@@ -3,6 +3,7 @@ package com.example.stepcounterdemo
 import android.app.Application
 import android.content.SharedPreferences
 import android.util.Log
+import com.example.stepcounterdemo.sync.ApiClient
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -27,7 +28,7 @@ class StepCounterApplication : Application() {
     val settings: AppSettings by lazy { AppSettings(prefs) }
     val csvExport: CsvExportService by lazy { CsvExportService(stats) }
     val credentials: CredentialStore by lazy { CredentialStore(prefs, KeystoreCipher()).also { it.migratePlaintext() } }
-    val syncRepository: SyncRepository by lazy { SyncRepository() }
+    val apiClient: ApiClient by lazy { ApiClient() }
     val deviceGuid: String get() = prefs.getString(KEY_DEVICE_GUID, "") ?: ""
 
     override fun onCreate() {
