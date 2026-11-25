@@ -47,8 +47,9 @@ class LegacyMigrator(
                 }
             }
         } catch (e: SQLiteException) {
-            Log.w(TAG, "Legacy database unreadable, skipping import", e)
-            return emptyList()
+            // Keep the legacy file and watermark so the next start can retry the import.
+            Log.e(TAG, "Legacy database unreadable, import deferred", e)
+            throw IllegalStateException("Legacy database unreadable", e)
         }
         return rows.map { (hourKey, steps) ->
             StepWindowEntity(

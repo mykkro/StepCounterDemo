@@ -92,6 +92,21 @@ class LegacyMigratorTest {
     }
 
     @Test
+    fun `unreadable legacy file is kept and retried`() = runTest {
+        prefs.edit().putLong("last_synced_hour", 101).commit()
+        val file = context.getDatabasePath(LegacyMigrator.LEGACY_DB_NAME)
+        file.parentFile?.mkdirs()
+        file.writeText("not a database")
+
+        val result = runCatching { migrator().migrateIfNeeded() }
+
+        assertTrue(result.isFailure)
+        assertTrue(allWindows().isEmpty())
+        assertTrue(file.exists())
+        assertTrue(prefs.contains("last_synced_hour"))
+    }
+
+    @Test
     fun `rerun after interrupted migration does not duplicate`() = runTest {
         createLegacyDb(listOf(100L to 50))
         dao.insertWindows(
