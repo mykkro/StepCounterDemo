@@ -20,12 +20,16 @@ class StatsRepository(
 
     fun today(): LocalDate = Instant.ofEpochMilli(clock()).atZone(zone()).toLocalDate()
 
-    /** Emits today's date now and again just after each local midnight. */
+    /**
+     * Emits today's date now and again after each local midnight. Re-checks at least every
+     * [MAX_RECHECK_MS], so sleep, clock changes and zone changes cannot leave the date stale.
+     */
     fun observeToday(): Flow<LocalDate> = flow {
         while (true) {
             val now = clock()
-            emit(Instant.ofEpochMilli(now).atZone(zone()).toLocalDate())
-            delay(millisUntilNextDay(now, zone()) + 1_000)
+            val z = zone()
+            emit(Instant.ofEpochMilli(now).atZone(z).toLocalDate())
+            delay(minOf(millisUntilNextDay(now, z) + 1_000, MAX_RECHECK_MS))
         }
     }.distinctUntilChanged()
 
@@ -56,6 +60,8 @@ class StatsRepository(
         dao.firstStartMs()?.let { Instant.ofEpochMilli(it).atZone(zone()).toLocalDate() }
 
     companion object {
+        private const val MAX_RECHECK_MS = 60_000L
+
         fun millisUntilNextDay(nowMs: Long, zone: ZoneId): Long {
             val now = Instant.ofEpochMilli(nowMs).atZone(zone)
             val next = now.toLocalDate().plusDays(1).atStartOfDay(zone)

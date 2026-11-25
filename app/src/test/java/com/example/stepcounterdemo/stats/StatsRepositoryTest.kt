@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.stepcounterdemo.data.AppDatabase
 import com.example.stepcounterdemo.data.StepDao
 import com.example.stepcounterdemo.data.StepWindowEntity
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -23,6 +24,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class StatsRepositoryTest {
@@ -93,6 +95,23 @@ class StatsRepositoryTest {
         advanceTimeBy(31_001)
         runCurrent()
         assertEquals(listOf(day, day.plusDays(1)), dates)
+        job.cancel()
+    }
+
+    @Test
+    fun `observeToday notices a clock change within a minute`() = runTest {
+        var now = at(12)
+        val repo = StatsRepository(dao, { prague }, { now })
+        val dates = mutableListOf<LocalDate>()
+        val job = launch { repo.observeToday().collect { dates += it } }
+
+        runCurrent()
+        assertEquals(listOf(day), dates)
+
+        now = at(12, date = day.plusDays(3))
+        advanceTimeBy(60_001)
+        runCurrent()
+        assertEquals(listOf(day, day.plusDays(3)), dates)
         job.cancel()
     }
 }
