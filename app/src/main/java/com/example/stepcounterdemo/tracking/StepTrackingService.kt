@@ -5,10 +5,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.Sensor
 import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
+import android.hardware.SensorEventListener2
 import android.hardware.SensorManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -35,7 +37,7 @@ import java.time.LocalDate
  * Always-on foreground service. Registers TYPE_STEP_COUNTER with a 5-minute hardware batch latency
  * (0 while UI is visible), debounces readings and persists them through [StepRecorder].
  */
-class StepTrackingService : Service(), SensorEventListener {
+class StepTrackingService : Service(), SensorEventListener2 {
 
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.Default +
@@ -79,13 +81,33 @@ class StepTrackingService : Service(), SensorEventListener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    // All registration logic runs on the main thread; the switcher is only touched from there.
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val timeoutRunnable: Runnable = Runnable { modeSwitcher.onTimeout() }
+    private val modeSwitcher: SensorModeSwitcher = SensorModeSwitcher(object : SensorModeSwitcher.Ops {
+        override fun register(live: Boolean) {
+            val s = sensor ?: return
+            val latencyUs = if (live) 0 else MAX_REPORT_LATENCY_US
+            sensorManager.registerListener(this@StepTrackingService, s, SensorManager.SENSOR_DELAY_NORMAL, latencyUs)
+        }
+
+        override fun unregister(): Unit = sensorManager.unregisterListener(this@StepTrackingService)
+
+        override fun flush(): Boolean = sensorManager.flush(this@StepTrackingService)
+
+        override fun scheduleTimeout() {
+            mainHandler.postDelayed(timeoutRunnable, FLUSH_TIMEOUT_MS)
+        }
+
+        override fun cancelTimeout(): Unit = mainHandler.removeCallbacks(timeoutRunnable)
+    })
+
     private fun registerSensor(live: Boolean) {
-        val s = sensor ?: return
-        sensorManager.flush(this) // best effort: deliver batched events before switching modes
-        sensorManager.unregisterListener(this)
-        val latencyUs = if (live) 0 else MAX_REPORT_LATENCY_US
-        sensorManager.registerListener(this, s, SensorManager.SENSOR_DELAY_NORMAL, latencyUs)
-        if (live) sensorManager.flush(this)
+        mainHandler.post { modeSwitcher.request(live) }
+    }
+
+    override fun onFlushCompleted(sensor: Sensor) {
+        mainHandler.post { modeSwitcher.onFlushCompleted() }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -149,6 +171,7 @@ class StepTrackingService : Service(), SensorEventListener {
 
     override fun onDestroy() {
         scope.cancel()
+        mainHandler.removeCallbacksAndMessages(null)
         if (::sensorManager.isInitialized) sensorManager.unregisterListener(this)
         if (::dao.isInitialized) {
             try {
@@ -167,6 +190,7 @@ class StepTrackingService : Service(), SensorEventListener {
     companion object {
         private const val TAG = "StepTrackingService"
         private const val MAX_REPORT_LATENCY_US = 300_000_000 // 5 min
+        private const val FLUSH_TIMEOUT_MS = 3_000L
         private const val LIVE_FLUSH_MS = 2_000L
         private const val BACKGROUND_FLUSH_MS = 60_000L
         private const val NOTIFICATION_INTERVAL_MS = 60_000L
