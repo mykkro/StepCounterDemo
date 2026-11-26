@@ -52,9 +52,8 @@ class SensorModeSwitcherTest {
         s.request(false)
         ops.calls.clear()
         s.request(true)
-        assertEquals("unregister", ops.calls.first { it != "flush" && it != "cancelTimeout" && it != "scheduleTimeout" })
+        assertEquals(listOf("flush", "cancelTimeout", "unregister", "register(true)", "flush"), ops.calls)
         assertEquals(true, s.registeredLive)
-        assertEquals(1, ops.calls.count { it == "register(true)" })
     }
 
     @Test
@@ -84,13 +83,12 @@ class SensorModeSwitcherTest {
     fun `latest request wins when switches overlap`() {
         val (s, ops) = newSwitcher()
         s.request(false)
+        assertEquals(listOf("register(false)"), ops.calls)
         s.request(true)
         s.request(false)
-        ops.calls.clear()
         s.onFlushCompleted()
         assertEquals(false, s.registeredLive)
-        // Final mode equals the registered one, so nothing needs re-registering or may register live.
-        assertEquals(0, ops.calls.count { it == "register(true)" })
-        assertEquals(true, ops.calls.count { it == "register(false)" } <= 1)
+        // Registered exactly once overall: no further register/unregister after the initial one.
+        assertEquals(listOf("register(false)"), ops.calls.filter { it.startsWith("register") || it == "unregister" })
     }
 }

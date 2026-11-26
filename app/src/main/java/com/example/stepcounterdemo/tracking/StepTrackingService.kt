@@ -83,7 +83,8 @@ class StepTrackingService : Service(), SensorEventListener2 {
 
     // All registration logic runs on the main thread; the switcher is only touched from there.
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val timeoutRunnable: Runnable = Runnable { modeSwitcher.onTimeout() }
+    private var destroyed = false // main thread only
+    private val timeoutRunnable: Runnable = Runnable { if (!destroyed) modeSwitcher.onTimeout() }
     private val modeSwitcher: SensorModeSwitcher = SensorModeSwitcher(object : SensorModeSwitcher.Ops {
         override fun register(live: Boolean) {
             val s = sensor ?: return
@@ -103,11 +104,11 @@ class StepTrackingService : Service(), SensorEventListener2 {
     })
 
     private fun registerSensor(live: Boolean) {
-        mainHandler.post { modeSwitcher.request(live) }
+        mainHandler.post { if (!destroyed) modeSwitcher.request(live) }
     }
 
     override fun onFlushCompleted(sensor: Sensor) {
-        mainHandler.post { modeSwitcher.onFlushCompleted() }
+        mainHandler.post { if (!destroyed) modeSwitcher.onFlushCompleted() }
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -170,6 +171,7 @@ class StepTrackingService : Service(), SensorEventListener2 {
     }
 
     override fun onDestroy() {
+        destroyed = true
         scope.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         if (::sensorManager.isInitialized) sensorManager.unregisterListener(this)
