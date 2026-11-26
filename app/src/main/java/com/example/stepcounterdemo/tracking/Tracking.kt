@@ -21,7 +21,8 @@ object Tracking {
     fun status(context: Context): TrackingStatus {
         val sensorManager = context.getSystemService(SensorManager::class.java)
         return when {
-            sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) == null -> TrackingStatus.NO_SENSOR
+            !FakeStepSource.isEnabled(context) &&
+                sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER) == null -> TrackingStatus.NO_SENSOR
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) !=
                 PackageManager.PERMISSION_GRANTED -> TrackingStatus.NO_PERMISSION
             isPaused(context) -> TrackingStatus.PAUSED

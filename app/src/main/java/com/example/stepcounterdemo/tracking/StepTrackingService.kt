@@ -70,6 +70,13 @@ class StepTrackingService : Service(), SensorEventListener2 {
             stopSelf()
             return
         }
+        if (FakeStepSource.isEnabled(this)) {
+            Log.i(TAG, "Debug fake step sensor active; hardware sensor not registered")
+            FakeStepSource.readings.onEach { batch ->
+                mainHandler.post { if (!destroyed) onReadings(batch) }
+            }.launchIn(scope)
+            return
+        }
         if (sensor == null) {
             stopSelf()
             return
@@ -114,7 +121,12 @@ class StepTrackingService : Service(), SensorEventListener2 {
     override fun onSensorChanged(event: SensorEvent) {
         val elapsedMs = event.timestamp / 1_000_000L
         val wallMs = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - elapsedMs)
-        synchronized(pendingLock) { pending += SensorReading(event.values[0].toLong(), elapsedMs, wallMs, bootCount) }
+        onReadings(listOf(SensorReading(event.values[0].toLong(), elapsedMs, wallMs, bootCount)))
+    }
+
+    /** Buffers readings and schedules the debounced flush. Main thread. */
+    private fun onReadings(readings: List<SensorReading>) {
+        synchronized(pendingLock) { pending += readings }
         if (flushJob?.isActive != true) {
             val debounce = if (TrackingController.uiVisible.value) LIVE_FLUSH_MS else BACKGROUND_FLUSH_MS
             flushJob = scope.launch {

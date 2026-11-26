@@ -44,6 +44,17 @@ Design: [docs/superpowers/specs/2026-11-25-step-counter-v2-design.md](docs/super
 
 Plain-HTTP servers are allowed only in debug builds.
 
+## Testing on an emulator (debug builds)
+
+Emulators have no step sensor. Debug builds include a receiver that feeds fake readings into the real tracking pipeline (it does not exist in release builds). Grant the activity-recognition permission first, then:
+
+```
+adb shell am broadcast -n com.example.stepcounterdemo/.debug.FakeStepReceiver -a com.example.stepcounterdemo.debug.FAKE_SENSOR --ez enabled true
+adb shell am broadcast -n com.example.stepcounterdemo/.debug.FakeStepReceiver -a com.example.stepcounterdemo.debug.FAKE_WALK --ei steps 600 --el duration_ms 600000 --el ended_ago_ms 3600000
+```
+
+The first command switches tracking to the fake source and resets the sensor baseline (use `--ez enabled false` to go back to the hardware sensor). The second emits 600 steps spread over 10 minutes that ended one hour ago; `duration_ms` defaults to `steps * 500` and `ended_ago_ms` to 0. The first reading after enabling only establishes the baseline.
+
 ## Deployment notes (managed devices)
 
 - Grant **Physical activity** and **Notifications** permissions.
