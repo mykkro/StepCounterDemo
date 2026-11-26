@@ -35,11 +35,9 @@ class FakeStepReceiver : BroadcastReceiver() {
     private fun onSensor(context: Context, intent: Intent) {
         val enabled = intent.getBooleanExtra("enabled", false)
         FakeStepSource.setEnabled(context, enabled)
-        val app = context.applicationContext as StepCounterApplication
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                app.stepDao.deleteAnchor() // new mode, new baseline
                 context.stopService(Intent(context, StepTrackingService::class.java))
                 val started = Tracking.startIfAllowed(context)
                 Log.i(TAG, "Fake sensor enabled=$enabled (effective=${FakeStepSource.isEnabled(context)}), service started=$started")
@@ -78,6 +76,11 @@ class FakeStepReceiver : BroadcastReceiver() {
             Log.i(TAG, "FAKE_WALK with 0 steps: nothing to emit")
             return
         }
+        val lastEnd = prefs.getLong(KEY_LAST_END, 0L)
+        if (batch.first().elapsedMs <= lastEnd) {
+            Log.w(TAG, "Walk overlaps or precedes the previous fake walk; its readings older than the anchor will be ignored")
+        }
+        prefs.edit().putLong(KEY_LAST_END, batch.last().elapsedMs).apply()
         prefs.edit().putLong(KEY_TOTAL, startTotal + steps).apply()
         FakeStepSource.emit(batch)
         Log.i(TAG, "Emitted ${batch.size} readings, elapsed ${batch.first().elapsedMs}..${batch.last().elapsedMs}, total ${batch.last().total}")
@@ -86,6 +89,7 @@ class FakeStepReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "FakeStepReceiver"
         private const val KEY_TOTAL = "debug_fake_total"
+        private const val KEY_LAST_END = "debug_fake_last_end"
         const val ACTION_SENSOR = "com.example.stepcounterdemo.debug.FAKE_SENSOR"
         const val ACTION_WALK = "com.example.stepcounterdemo.debug.FAKE_WALK"
     }

@@ -42,7 +42,7 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
     fun checkApiVersion(host: String): VersionResult = try {
         val request = Request.Builder().url(url(host, "/api/devices/stepcounter/version")).get().build()
         client.newCall(request).execute().use { response ->
-            if (response.code != 200) return VersionResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP ${response.code}")
+            if (response.code != 200) return VersionResult.Failure(ApiErrorKind.HTTP_ERROR, httpErrorCode(response.code))
             val version = JSONObject(response.body?.string() ?: "{}").getString("version")
             if (isAtLeast(version, 1, 0)) VersionResult.Compatible else VersionResult.Incompatible(version)
         }
@@ -66,7 +66,7 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
                     AuthResult.Success(token, jwtSub(token), json.optLong("expires_in", 3600))
                 }
                 400, 401 -> AuthResult.InvalidCredentials
-                else -> AuthResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP ${response.code}")
+                else -> AuthResult.Failure(ApiErrorKind.HTTP_ERROR, httpErrorCode(response.code))
             }
         }
     } catch (e: Exception) {

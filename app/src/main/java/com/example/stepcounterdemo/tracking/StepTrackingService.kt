@@ -18,6 +18,7 @@ import androidx.core.app.ServiceCompat
 import com.example.stepcounterdemo.StepCounterApplication
 import com.example.stepcounterdemo.data.StepDao
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,11 +54,15 @@ class StepTrackingService : Service(), SensorEventListener2 {
     private var flushJob: Job? = null
     private var lastNotificationAt = 0L
     private var bootCount = 0
+    // Completed once a source change (if any) has dropped the stale anchor; persisting waits for it.
+    private val anchorReady = CompletableDeferred<Unit>()
 
     override fun onCreate() {
         super.onCreate()
         bootCount = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
         dao = (application as StepCounterApplication).stepDao
+        val useFake = FakeStepSource.isEnabled(this)
+        resetAnchorOnSourceChange(if (useFake) TrackingSource.FAKE else TrackingSource.HARDWARE)
         sensorManager = getSystemService(SensorManager::class.java)
         sensor = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
 
@@ -70,7 +75,7 @@ class StepTrackingService : Service(), SensorEventListener2 {
             stopSelf()
             return
         }
-        if (FakeStepSource.isEnabled(this)) {
+        if (useFake) {
             Log.i(TAG, "Debug fake step sensor active; hardware sensor not registered")
             FakeStepSource.readings.onEach { batch ->
                 mainHandler.post { if (!destroyed) onReadings(batch) }
@@ -82,6 +87,22 @@ class StepTrackingService : Service(), SensorEventListener2 {
             return
         }
         TrackingController.uiVisible.onEach { visible -> registerSensor(visible) }.launchIn(scope)
+    }
+
+    private fun resetAnchorOnSourceChange(current: String) {
+        val prefs = getSharedPreferences(StepCounterApplication.PREFS, MODE_PRIVATE)
+        val stored = prefs.getString(TrackingSource.KEY, null)
+        scope.launch {
+            try {
+                if (TrackingSource.shouldResetAnchor(stored, current)) {
+                    Log.i(TAG, "Tracking source $stored -> $current: dropping sensor anchor")
+                    dao.deleteAnchor()
+                    prefs.edit().putString(TrackingSource.KEY, current).commit()
+                }
+            } finally {
+                anchorReady.complete(Unit)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -139,6 +160,7 @@ class StepTrackingService : Service(), SensorEventListener2 {
     override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
 
     private suspend fun persistLatest() = flushMutex.withLock {
+        anchorReady.await()
         val drained = synchronized(pendingLock) {
             if (pending.isEmpty()) return@withLock
             pending.toList().also { pending.clear() }

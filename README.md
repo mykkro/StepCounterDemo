@@ -53,7 +53,7 @@ adb shell am broadcast -n com.example.stepcounterdemo/.debug.FakeStepReceiver -a
 adb shell am broadcast -n com.example.stepcounterdemo/.debug.FakeStepReceiver -a com.example.stepcounterdemo.debug.FAKE_WALK --ei steps 600 --el duration_ms 600000 --el ended_ago_ms 3600000
 ```
 
-The first command switches tracking to the fake source and resets the sensor baseline (use `--ez enabled false` to go back to the hardware sensor). The second emits 600 steps spread over 10 minutes that ended one hour ago; `duration_ms` defaults to `steps * 500` and `ended_ago_ms` to 0. The first reading after enabling only establishes the baseline.
+The first command switches tracking to the fake source and resets the sensor baseline (use `--ez enabled false` to go back to the hardware sensor). The second emits 600 steps spread over 10 minutes that ended one hour ago; `duration_ms` defaults to `steps * 500` and `ended_ago_ms` to 0. The first reading after enabling only establishes the baseline. Walks must be emitted in time order: readings not newer than the stored anchor are ignored, so a walk that overlaps or precedes the previous one is partly or wholly dropped (the receiver logs a warning).
 
 ## Deployment notes (managed devices)
 

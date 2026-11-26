@@ -81,9 +81,9 @@ class SyncEngine(
                 ApiClient.BatchResult.Unauthorized -> return SyncOutcome.Failed(SyncFailure.AUTH_FAILED)
                 ApiClient.BatchResult.DeviceRejected -> return SyncOutcome.Failed(SyncFailure.DEVICE_REJECTED)
                 is ApiClient.BatchResult.BadRequest ->
-                    return if (result.code == 408 || result.code == 429) SyncOutcome.Retry("HTTP ${result.code}")
+                    return if (result.code == 408 || result.code == 429) SyncOutcome.Retry(httpErrorCode(result.code))
                     else SyncOutcome.Failed(SyncFailure.BAD_REQUEST)
-                is ApiClient.BatchResult.ServerError -> return SyncOutcome.Retry("HTTP ${result.code}")
+                is ApiClient.BatchResult.ServerError -> return SyncOutcome.Retry(httpErrorCode(result.code))
                 is ApiClient.BatchResult.NetworkError -> return retry("submit", result.kind, result.detail)
             }
         }
