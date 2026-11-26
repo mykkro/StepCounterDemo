@@ -54,8 +54,9 @@ class StepTrackingService : Service(), SensorEventListener2 {
     private var flushJob: Job? = null
     private var lastNotificationAt = 0L
     private var bootCount = 0
-    // Completed once a source change (if any) has dropped the stale anchor; persisting waits for it.
-    private val anchorReady = CompletableDeferred<Unit>()
+    // true once a source change (if any) has dropped the stale anchor; false if that failed or was cancelled.
+    // Persisting waits for it and is skipped on false (readings stay buffered).
+    private val anchorReady = CompletableDeferred<Boolean>()
 
     override fun onCreate() {
         super.onCreate()
@@ -92,17 +93,23 @@ class StepTrackingService : Service(), SensorEventListener2 {
     private fun resetAnchorOnSourceChange(current: String) {
         val prefs = getSharedPreferences(StepCounterApplication.PREFS, MODE_PRIVATE)
         val stored = prefs.getString(TrackingSource.KEY, null)
-        scope.launch {
+        val job = scope.launch {
             try {
                 if (TrackingSource.shouldResetAnchor(stored, current)) {
                     Log.i(TAG, "Tracking source $stored -> $current: dropping sensor anchor")
                     dao.deleteAnchor()
                     prefs.edit().putString(TrackingSource.KEY, current).commit()
                 }
-            } finally {
-                anchorReady.complete(Unit)
+                anchorReady.complete(true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not drop stale sensor anchor; readings will not be persisted", e)
+                anchorReady.complete(false)
             }
         }
+        // Covers cancellation before the body ever ran (scope cancelled in onDestroy): never leave it pending.
+        job.invokeOnCompletion { anchorReady.complete(false) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -160,7 +167,10 @@ class StepTrackingService : Service(), SensorEventListener2 {
     override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) = Unit
 
     private suspend fun persistLatest() = flushMutex.withLock {
-        anchorReady.await()
+        if (!anchorReady.await()) {
+            Log.w(TAG, "Sensor anchor reset not done; keeping readings buffered")
+            return@withLock
+        }
         val drained = synchronized(pendingLock) {
             if (pending.isEmpty()) return@withLock
             pending.toList().also { pending.clear() }
@@ -212,7 +222,8 @@ class StepTrackingService : Service(), SensorEventListener2 {
         if (::dao.isInitialized) {
             try {
                 runBlocking {
-                    persistLatest()
+                    // Never block the main thread on a reset that has not finished (e.g. stopped right after create).
+                    if (anchorReady.isCompleted) persistLatest()
                     // Pausing: the final flush above ran after setPaused deleted the anchor, so drop it again.
                     if (Tracking.isPaused(this@StepTrackingService)) dao.deleteAnchor()
                 }
