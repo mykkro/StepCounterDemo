@@ -30,6 +30,9 @@ object StepRecorder {
         val out = ArrayList<RecordedWindow>()
         var lastMergeable = false // whether out.last() started as a short window
         for (reading in readings) {
+            // Not newer than what is already recorded (e.g. a batch replayed after a failed persist): skip.
+            val a = current
+            if (a != null && reading.bootCount == a.bootCount && reading.elapsedMs <= a.lastElapsedMs) continue
             val r = record(reading, current)
             current = r.anchor
             if (r.clamped) clampedCount++

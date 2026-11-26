@@ -137,6 +137,31 @@ class StepRecorderTest {
     }
 
     @Test
+    fun `recordBatch skips readings not newer than the anchor`() {
+        val readings = listOf(
+            reading(100, 10_000, 1_010_000),
+            reading(150, 20_000, 1_020_000),
+            reading(200, 30_000, 1_030_000),
+            reading(260, 50_000, 1_050_000)
+        )
+        val r = StepRecorder.recordBatch(readings, anchor(200, 30_000, 1_030_000))
+        assertEquals(1, r.windows.size)
+        assertEquals(60, r.windows.single().steps)
+        assertEquals(260L, r.anchor?.lastTotal)
+    }
+
+    @Test
+    fun `recordBatch replaying an already-persisted batch adds nothing`() {
+        val a = anchor(1000, t0Elapsed, t0Wall)
+        val readings = walk(1000, 20, 0)
+        val first = StepRecorder.recordBatch(readings, a)
+        assertTrue(first.windows.isNotEmpty())
+        val second = StepRecorder.recordBatch(readings, first.anchor)
+        assertTrue(second.windows.isEmpty())
+        assertEquals(first.anchor, second.anchor)
+    }
+
+    @Test
     fun `reboot inside a batch keeps boot counts separate`() {
         val before = walk(1000, 5, 0)
         val after = (1..5).map { i ->
