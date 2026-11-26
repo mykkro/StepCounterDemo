@@ -9,6 +9,8 @@ import org.json.JSONObject
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
+enum class ApiErrorKind { UNREACHABLE, INVALID_URL, BAD_RESPONSE, HTTP_ERROR }
+
 /** Blocking client for Step Counter API v1.0 (server/1.0/API.md). Call from a background thread. */
 class ApiClient(private val client: OkHttpClient = defaultClient()) {
 
@@ -19,7 +21,7 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
     sealed interface AuthResult {
         data class Success(val token: String, val humanId: String, val expiresInSec: Long) : AuthResult
         data object InvalidCredentials : AuthResult
-        data class Failure(val message: String) : AuthResult
+        data class Failure(val kind: ApiErrorKind, val detail: String) : AuthResult
     }
 
     sealed interface BatchResult {
@@ -28,24 +30,24 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
         data object DeviceRejected : BatchResult
         data class BadRequest(val code: Int) : BatchResult
         data class ServerError(val code: Int) : BatchResult
-        data class NetworkError(val message: String) : BatchResult
+        data class NetworkError(val kind: ApiErrorKind, val detail: String) : BatchResult
     }
 
     sealed interface VersionResult {
         data object Compatible : VersionResult
         data class Incompatible(val serverVersion: String) : VersionResult
-        data class Failure(val message: String) : VersionResult
+        data class Failure(val kind: ApiErrorKind, val detail: String) : VersionResult
     }
 
     fun checkApiVersion(host: String): VersionResult = try {
         val request = Request.Builder().url(url(host, "/api/devices/stepcounter/version")).get().build()
         client.newCall(request).execute().use { response ->
-            if (response.code != 200) return VersionResult.Failure("HTTP ${response.code}")
+            if (response.code != 200) return VersionResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP ${response.code}")
             val version = JSONObject(response.body?.string() ?: "{}").getString("version")
             if (isAtLeast(version, 1, 0)) VersionResult.Compatible else VersionResult.Incompatible(version)
         }
     } catch (e: Exception) {
-        VersionResult.Failure(e.message ?: e.javaClass.simpleName)
+        VersionResult.Failure(classify(e), detailOf(e))
     }
 
     fun authenticate(host: String, username: String, password: String, deviceGuid: String): AuthResult = try {
@@ -64,11 +66,11 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
                     AuthResult.Success(token, jwtSub(token), json.optLong("expires_in", 3600))
                 }
                 400, 401 -> AuthResult.InvalidCredentials
-                else -> AuthResult.Failure("HTTP ${response.code}")
+                else -> AuthResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP ${response.code}")
             }
         }
     } catch (e: Exception) {
-        AuthResult.Failure(e.message ?: e.javaClass.simpleName)
+        AuthResult.Failure(classify(e), detailOf(e))
     }
 
     fun submitBatch(host: String, token: String, measurements: List<Measurement>): BatchResult {
@@ -101,7 +103,7 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
                 }
             }
         } catch (e: Exception) {
-            BatchResult.NetworkError(e.message ?: e.javaClass.simpleName)
+            BatchResult.NetworkError(classify(e), detailOf(e))
         }
     }
 
@@ -126,6 +128,14 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
             val payload = token.split(".").getOrNull(1) ?: throw IllegalArgumentException("Invalid JWT")
             return JSONObject(String(Base64.getUrlDecoder().decode(payload), Charsets.UTF_8)).getString("sub")
         }
+
+        private fun classify(e: Exception): ApiErrorKind = when (e) {
+            is java.io.IOException -> ApiErrorKind.UNREACHABLE
+            is IllegalArgumentException -> ApiErrorKind.INVALID_URL
+            else -> ApiErrorKind.BAD_RESPONSE // JSONException and anything unexpected
+        }
+
+        private fun detailOf(e: Exception) = e.message ?: e.javaClass.simpleName
 
         private fun url(host: String, path: String) = host.trim().trimEnd('/') + path
 

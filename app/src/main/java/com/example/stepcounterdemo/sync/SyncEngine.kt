@@ -1,5 +1,6 @@
 package com.example.stepcounterdemo.sync
 
+import android.util.Log
 import com.example.stepcounterdemo.data.StepDao
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -47,7 +48,7 @@ class SyncEngine(
 
         when (val v = api.checkApiVersion(host)) {
             is ApiClient.VersionResult.Incompatible -> return SyncOutcome.Failed(SyncFailure.INCOMPATIBLE_SERVER)
-            is ApiClient.VersionResult.Failure -> return SyncOutcome.Retry(v.message)
+            is ApiClient.VersionResult.Failure -> return retry("version check", v.kind, v.detail)
             ApiClient.VersionResult.Compatible -> Unit
         }
 
@@ -83,10 +84,15 @@ class SyncEngine(
                     return if (result.code == 408 || result.code == 429) SyncOutcome.Retry("HTTP ${result.code}")
                     else SyncOutcome.Failed(SyncFailure.BAD_REQUEST)
                 is ApiClient.BatchResult.ServerError -> return SyncOutcome.Retry("HTTP ${result.code}")
-                is ApiClient.BatchResult.NetworkError -> return SyncOutcome.Retry(result.message)
+                is ApiClient.BatchResult.NetworkError -> return retry("submit", result.kind, result.detail)
             }
         }
         return SyncOutcome.Success(accepted, rejected)
+    }
+
+    private fun retry(step: String, kind: ApiErrorKind, detail: String): SyncOutcome.Retry {
+        Log.w("SyncEngine", "$step failed: $kind ($detail)")
+        return SyncOutcome.Retry(apiErrorCode(kind, detail))
     }
 
     private fun session(host: String, forceRefresh: Boolean): Session {
@@ -107,7 +113,7 @@ class SyncEngine(
                 credentials.token = ""
                 throw Stop(SyncOutcome.Failed(SyncFailure.AUTH_FAILED))
             }
-            is ApiClient.AuthResult.Failure -> throw Stop(SyncOutcome.Retry(auth.message))
+            is ApiClient.AuthResult.Failure -> throw Stop(retry("auth", auth.kind, auth.detail))
         }
     }
 

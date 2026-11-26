@@ -60,6 +60,10 @@
     <string name="sync_pending">Pending: %1$d</string>
     <string name="sync_rejected">Rejected by server: %1$d</string>
     <string name="sync_error_network">Network error: %1$s</string>
+    <string name="sync_error_unreachable">Server is unreachable. Check the address and connection.</string>
+    <string name="sync_error_invalid_url">Invalid server address (e.g. https://server.com).</string>
+    <string name="sync_error_bad_response">The server returned an unexpected response.</string>
+    <string name="sync_error_http">The server returned error %1$s.</string>
     <string name="sync_error_incompatible">Incompatible server version</string>
     <string name="sync_bad_request">Server rejected the request</string>
     <string name="export_all">Export all (CSV)</string>

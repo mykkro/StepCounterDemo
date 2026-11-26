@@ -208,6 +208,12 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `unreachable server returns Retry with UNREACHABLE code`() = runTest {
+        server.shutdown()
+        assertEquals(SyncOutcome.Retry("UNREACHABLE"), engine.run())
+    }
+
+    @Test
     fun `more than 100 units are sent in batches of 100`() = runTest {
         insertSeparated(now - 2 * hour, 250)
 

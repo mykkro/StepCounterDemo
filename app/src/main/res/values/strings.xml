@@ -60,6 +60,10 @@
     <string name="sync_pending">Čeká na odeslání: %1$d</string>
     <string name="sync_rejected">Odmítnuto serverem: %1$d</string>
     <string name="sync_error_network">Chyba sítě: %1$s</string>
+    <string name="sync_error_unreachable">Server je nedostupný. Zkontrolujte adresu a připojení.</string>
+    <string name="sync_error_invalid_url">Neplatná adresa serveru (např. https://server.cz).</string>
+    <string name="sync_error_bad_response">Server vrátil neočekávanou odpověď.</string>
+    <string name="sync_error_http">Server vrátil chybu %1$s.</string>
     <string name="sync_error_incompatible">Nekompatibilní verze serveru</string>
     <string name="sync_bad_request">Server odmítl požadavek</string>
     <string name="export_all">Exportovat vše (CSV)</string>

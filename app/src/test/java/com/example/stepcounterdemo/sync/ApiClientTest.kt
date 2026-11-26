@@ -5,7 +5,6 @@ import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -40,9 +39,30 @@ class ApiClientTest {
     }
 
     @Test
-    fun `version check on unreachable host fails`() {
+    fun `unreachable host is UNREACHABLE for version, auth and submit`() {
         server.shutdown()
-        assertTrue(api.checkApiVersion(host) is ApiClient.VersionResult.Failure)
+        assertEquals(ApiErrorKind.UNREACHABLE, (api.checkApiVersion(host) as ApiClient.VersionResult.Failure).kind)
+        assertEquals(ApiErrorKind.UNREACHABLE, (api.authenticate(host, "u", "p", "d") as ApiClient.AuthResult.Failure).kind)
+        assertEquals(ApiErrorKind.UNREACHABLE, (api.submitBatch(host, "t", listOf(m)) as ApiClient.BatchResult.NetworkError).kind)
+    }
+
+    @Test
+    fun `invalid URL is INVALID_URL`() {
+        assertEquals(ApiErrorKind.INVALID_URL, (api.checkApiVersion("http") as ApiClient.VersionResult.Failure).kind)
+        assertEquals(ApiErrorKind.INVALID_URL, (api.authenticate("http", "u", "p", "d") as ApiClient.AuthResult.Failure).kind)
+        assertEquals(ApiErrorKind.INVALID_URL, (api.submitBatch("http", "t", listOf(m)) as ApiClient.BatchResult.NetworkError).kind)
+    }
+
+    @Test
+    fun `non-JSON version body is BAD_RESPONSE`() {
+        server.enqueue(MockResponse().setBody("<html>hello</html>"))
+        assertEquals(ApiErrorKind.BAD_RESPONSE, (api.checkApiVersion(host) as ApiClient.VersionResult.Failure).kind)
+    }
+
+    @Test
+    fun `version 404 is HTTP_ERROR with code detail`() {
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertEquals(ApiClient.VersionResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP 404"), api.checkApiVersion(host))
     }
 
     @Test
@@ -64,7 +84,7 @@ class ApiClientTest {
         server.enqueue(MockResponse().setResponseCode(500))
 
         assertEquals(ApiClient.AuthResult.InvalidCredentials, api.authenticate(host, "u", "p", "d"))
-        assertTrue(api.authenticate(host, "u", "p", "d") is ApiClient.AuthResult.Failure)
+        assertEquals(ApiClient.AuthResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP 500"), api.authenticate(host, "u", "p", "d"))
     }
 
     @Test
