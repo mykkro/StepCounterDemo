@@ -20,6 +20,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -55,12 +57,14 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val syncStatus by viewModel.syncStatus.collectAsStateWithLifecycle()
     val pending by viewModel.pendingCount.collectAsStateWithLifecycle()
     val rejected by viewModel.rejectedCount.collectAsStateWithLifecycle()
+    val otherUser by viewModel.otherUserCount.collectAsStateWithLifecycle()
     val syncRunning by viewModel.syncRunning.collectAsStateWithLifecycle()
     val batteryOptimized by viewModel.batteryOptimized.collectAsStateWithLifecycle()
     val paused by viewModel.paused.collectAsStateWithLifecycle()
     val exportRange by viewModel.exportRange.collectAsStateWithLifecycle()
     val saved by viewModel.saved.collectAsStateWithLifecycle()
     var showExport by remember { mutableStateOf(false) }
+    var showToken by remember { mutableStateOf(false) }
 
     LifecycleResumeEffect(Unit) {
         viewModel.refresh()
@@ -108,11 +112,23 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             value = viewModel.apiToken,
             onValueChange = { viewModel.apiToken = it },
             label = { Text(stringResource(R.string.settings_api_token)) },
-            visualTransformation = PasswordVisualTransformation(),
+            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            trailingIcon = {
+                TextButton(onClick = { showToken = !showToken }) {
+                    Text(stringResource(if (showToken) R.string.settings_hide_token else R.string.settings_show_token))
+                }
+            },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        if (viewModel.needsReentry) {
+            Text(
+                stringResource(R.string.settings_token_reentry_hint),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = viewModel::testConnection, enabled = testState !is TestState.Loading) {
                 Text(stringResource(R.string.settings_test_connection))
@@ -132,6 +148,9 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
         Text(stringResource(R.string.sync_pending, pending), style = MaterialTheme.typography.bodySmall)
         if (rejected > 0) {
             Text(stringResource(R.string.sync_rejected, rejected), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        if (otherUser > 0) {
+            Text(stringResource(R.string.sync_other_user, otherUser), style = MaterialTheme.typography.bodySmall)
         }
         Button(onClick = viewModel::syncNow, enabled = viewModel.hasCredentials && !syncRunning) {
             if (syncRunning) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)

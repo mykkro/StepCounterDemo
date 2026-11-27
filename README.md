@@ -1,6 +1,6 @@
 # StepCounterDemo
 
-An Android app (minSdk 29, Android 10+) that counts steps all the time using the hardware `TYPE_STEP_COUNTER` sensor, stores them as time windows, shows daily, weekly, monthly and date-range statistics, exports CSV, and syncs to a REST server (API v1.0). It does not need Google Play services.
+An Android app (minSdk 29, Android 10+) that counts steps all the time using the hardware `TYPE_STEP_COUNTER` sensor, stores them as time windows, shows daily, weekly, monthly and date-range statistics, exports CSV, and syncs to a REST server (API v1.1). It does not need Google Play services.
 
 ## Features
 
@@ -10,7 +10,7 @@ An Android app (minSdk 29, Android 10+) that counts steps all the time using the
   - History: Day (hourly), Week, Month and Range (daily) views, with totals, averages, best day and peak hour.
 - **CSV export.** Hourly (`date,hour,steps`), daily (`date,steps`) or raw windows (`start,end,steps,synced`). Save through the system file picker or share.
 - **Server sync.** Closed windows are merged into records of 5 minutes or more and uploaded every 30 minutes over a network connection, or on demand. Retries are idempotent: each record has a GUID that never changes. Connection problems are shown as readable messages.
-- **Security.** The password and token are encrypted with an Android Keystore key, and backups are disabled.
+- **Security.** The API token and the session JWT are encrypted with an Android Keystore key, and backups are disabled.
 - **Languages.** Czech and English (switch in Settings).
 
 ## Architecture
@@ -34,7 +34,7 @@ UI (Compose): Today · History · Settings
 | `ui` | Compose screens and components |
 | `debug` (debug builds only) | Fake step sensor for emulators |
 
-Design: [docs/superpowers/specs/2026-11-25-step-counter-v2-design.md](docs/superpowers/specs/2026-11-25-step-counter-v2-design.md) · Server API: [server/1.0/API.md](server/1.0/API.md)
+Design: [docs/superpowers/specs/2026-11-25-step-counter-v2-design.md](docs/superpowers/specs/2026-11-25-step-counter-v2-design.md) · Server API: [server/1.1/API.md](server/1.1/API.md)
 
 ## Requirements
 
@@ -97,7 +97,7 @@ The project has no signing configuration in Gradle, so keys stay out of the repo
 - Distribute the signed release APK through your MDM (no Google Play services needed), or install it with `adb install -r app-release.apk`.
 - Grant **Physical activity** and **Notifications**, either on the device or through an MDM runtime-permission policy.
 - Exempt the app from battery optimisation (Settings → **Fix** in the app, or an MDM policy). Otherwise some vendors stop the tracking service.
-- Configure the server in the app's **Settings → Server**, then use **Test Connection** and **Save**. Sync then runs every 30 minutes on any network.
+- Configure the server in the app's **Settings → Server**: type the server URL, paste the API token generated for the user on the server, then use **Test Connection** and **Save**. The server must implement API 1.1 or newer. Sync then runs every 30 minutes on any network.
 - History and credentials are not backed up. Use **Settings → Export all (CSV)** to keep the data before resetting or replacing a device.
 
 ## Testing on an emulator (debug builds)
@@ -116,4 +116,4 @@ adb shell am broadcast -n com.example.stepcounterdemo/.debug.FakeStepReceiver -a
 
 ## Server test client
 
-`server/1.0/test-client/` contains a Python client for checking a server against API v1.0 independently of the app. See its README.
+`server/1.0/test-client/` contains a Python client for checking a server against API v1.0 (username/password auth) independently of the app; it has not been updated for 1.1. See its README.

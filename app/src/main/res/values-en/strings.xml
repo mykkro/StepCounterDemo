@@ -4,12 +4,15 @@
     <string name="notification_title">Step Counter</string>
     <string name="settings_host">Host URL</string>
     <string name="settings_api_token">API token</string>
+    <string name="settings_show_token">Show</string>
+    <string name="settings_hide_token">Hide</string>
+    <string name="settings_token_reentry_hint">Paste the API token from your administrator</string>
     <string name="settings_test_connection">Test Connection</string>
     <string name="settings_connection_ok">Connection successful</string>
     <string name="save">Save</string>
-    <string name="sync_auth_failed">Authentication failed</string>
+    <string name="sync_auth_failed">Invalid or revoked API token</string>
     <string name="sync_device_rejected">Device rejected by server</string>
-    <string name="settings_api_incompatible">Server API %s is not supported (required ≥ 1.0)</string>
+    <string name="settings_api_incompatible">Server API %s is not supported (required ≥ 1.1)</string>
     <string name="notification_channel_name">Step tracking</string>
     <string name="notification_today_steps">%1$d steps today</string>
     <string name="nav_today">Today</string>
@@ -58,6 +61,7 @@
     <string name="sync_never">Not synced yet</string>
     <string name="sync_pending">Pending: %1$d</string>
     <string name="sync_rejected">Rejected by server: %1$d</string>
+    <string name="sync_other_user">Records of the previous user, not uploaded: %1$d (included in CSV export)</string>
     <string name="sync_error_network">Network error: %1$s</string>
     <string name="sync_error_unreachable">Server is unreachable. Check the address and connection.</string>
     <string name="sync_error_invalid_url">Invalid server address (e.g. https://server.com).</string>

@@ -37,6 +37,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     var host by mutableStateOf(credentials.host)
     var apiToken by mutableStateOf(credentials.apiToken)
+    var needsReentry by mutableStateOf(credentials.needsReentry)
+        private set
     var goalInput by mutableStateOf(app.settings.goalValue.toString())
     var hasCredentials by mutableStateOf(credentials.hasCredentials())
         private set
@@ -61,6 +63,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val pendingCount: StateFlow<Int> = app.stepDao.observePendingCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     val rejectedCount: StateFlow<Int> = app.stepDao.observeRejectedCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val otherUserCount: StateFlow<Int> = app.stepDao.observeOtherUserCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
     val syncRunning: StateFlow<Boolean> = SyncScheduler.observeSyncNowRunning(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
@@ -104,6 +108,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         apiToken = credentials.apiToken
         credentials.jwt = ""
         hasCredentials = credentials.hasCredentials()
+        needsReentry = credentials.needsReentry
         if (hasCredentials) SyncScheduler.schedulePeriodic(app) else SyncScheduler.cancelPeriodic(app)
         _saved.value = true
     }

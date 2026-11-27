@@ -4,12 +4,15 @@
     <string name="notification_title">Krokoměr</string>
     <string name="settings_host">URL serveru</string>
     <string name="settings_api_token">API token</string>
+    <string name="settings_show_token">Zobrazit</string>
+    <string name="settings_hide_token">Skrýt</string>
+    <string name="settings_token_reentry_hint">Vložte API token od správce</string>
     <string name="settings_test_connection">Test připojení</string>
     <string name="settings_connection_ok">Připojení úspěšné</string>
     <string name="save">Uložit</string>
-    <string name="sync_auth_failed">Autentizace selhala</string>
+    <string name="sync_auth_failed">Neplatný nebo zrušený API token</string>
     <string name="sync_device_rejected">Zařízení zamítnuto serverem</string>
-    <string name="settings_api_incompatible">Server API %s není podporováno (vyžadováno ≥ 1.0)</string>
+    <string name="settings_api_incompatible">Server API %s není podporováno (vyžadováno ≥ 1.1)</string>
     <string name="notification_channel_name">Počítání kroků</string>
     <string name="notification_today_steps">Dnes %1$d kroků</string>
     <string name="nav_today">Dnes</string>
@@ -58,6 +61,7 @@
     <string name="sync_never">Zatím nesynchronizováno</string>
     <string name="sync_pending">Čeká na odeslání: %1$d</string>
     <string name="sync_rejected">Odmítnuto serverem: %1$d</string>
+    <string name="sync_other_user">Záznamy předchozího uživatele, neodeslané: %1$d (jsou v exportu CSV)</string>
     <string name="sync_error_network">Chyba sítě: %1$s</string>
     <string name="sync_error_unreachable">Server je nedostupný. Zkontrolujte adresu a připojení.</string>
     <string name="sync_error_invalid_url">Neplatná adresa serveru (např. https://server.cz).</string>
