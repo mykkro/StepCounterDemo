@@ -22,6 +22,8 @@
 - Strings exist in Czech (`values/strings.xml`, default) and English (`values-en/strings.xml`); every added string goes in both.
 - Only `material-icons-core` is a dependency — do not use `Icons.Filled.Visibility` (extended set).
 - Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Auth 403 → `AuthResult.DeviceRejected` → `SyncFailure.DEVICE_REJECTED`.
+- Windows of a previous user are marked `sync_error = 'OTHER_USER'`, never uploaded, kept locally, and not counted as "rejected by server".
 - Work on branch `feature/api-token-auth`.
 
 ## Review Focus
@@ -149,23 +151,46 @@ Requirements for the server:
 
 ````
 
-- [ ] **Step 5: Update the auth error table in section 2**
+- [ ] **Step 5: Update `expires_in`, the auth error table, and add the open question**
 
-Replace
+In the section 2 response table replace
 
 ```markdown
-| 401  | Wrong username or password |
+| `expires_in`   | Token lifetime in seconds (always 3600). |
 ```
 
-with
+(the exact column padding may differ — match the `expires_in` row) with
 
 ```markdown
-| 401  | Unknown or revoked API token |
+| `expires_in`   | JWT lifetime in seconds (currently 3600). Clients must use the returned value, not assume 3600. |
+```
+
+Replace the whole `### Error responses` table of section 2 (the rows for 400, 401, 422) with:
+
+```markdown
+Every error response has a JSON body `{"error": "<CODE>", "detail": "<optional text>"}`.
+
+| HTTP | `error`               | Condition |
+|------|-----------------------|-----------|
+| 400  | `MALFORMED`           | Missing or invalid fields |
+| 401  | `INVALID_TOKEN`       | Unknown or revoked API token |
+| 403  | `DEVICE_INACTIVE`     | The device is registered but deactivated |
+| 422  | `UNKNOWN_DEVICE_TYPE` | Unknown `device_type` |
+| 429  | `RATE_LIMITED`        | Too many auth attempts; may include a `Retry-After` header |
+
+The server must not log the request body of this endpoint, because it contains the API token.
+```
+
+At the end of section 5 (*Session Linking*) append:
+
+```markdown
+
+> **Open question (not changed in 1.1):** background sync re-authenticates whenever the JWT expires, so a session is an arbitrary slice of about an hour, not a meaningful unit such as a workout. This was already true in 1.0. If training-plan pairing needs sessions to mean something, that needs its own design.
 ```
 
 - [ ] **Step 6: Check nothing else mentions username/password**
 
-Run: `grep -n -i "username\|password" server/1.1/API.md`
+Run: `grep -n -i "username\|password\|always 3600" server/1.1/API.md`
 Expected: only the line `` `username` and `password` are not accepted in 1.1. ``
 
 - [ ] **Step 7: Commit**
@@ -199,7 +224,7 @@ This task changes `ApiClient`, `CredentialStore`, and `SyncEngine` together, plu
 - Consumes: Task 1 contract.
 - Produces (used by Task 3):
   - `ApiClient.authenticate(host: String, apiToken: String, deviceGuid: String): ApiClient.AuthResult`
-  - `ApiClient.AuthResult.InvalidToken` (data object; replaces `InvalidCredentials`)
+  - `ApiClient.AuthResult.InvalidToken` (data object; replaces `InvalidCredentials`), `ApiClient.AuthResult.DeviceRejected` (data object, HTTP 403)
   - `CredentialStore.apiToken: String` (encrypted; setter trims; non-empty value clears `needsReentry`)
   - `CredentialStore.jwt: String` (was `token`), `CredentialStore.jwtExpiresAt: Long` (was `tokenExpiresAt`)
   - `CredentialStore.needsReentry: Boolean` (unchanged), `CredentialStore.hasCredentials(): Boolean` = host non-blank && apiToken non-empty
@@ -257,13 +282,17 @@ Replace the test `authenticate 401 is InvalidCredentials, 500 is Failure` with:
 
 ```kotlin
     @Test
-    fun `authenticate 401 and 400 are InvalidToken, 500 is Failure`() {
-        server.enqueue(MockResponse().setResponseCode(401))
-        server.enqueue(MockResponse().setResponseCode(400))
+    fun `authenticate maps 401 and 400 to InvalidToken, 403 to DeviceRejected, others to Failure`() {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"INVALID_TOKEN"}"""))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"MALFORMED"}"""))
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"DEVICE_INACTIVE"}"""))
+        server.enqueue(MockResponse().setResponseCode(429))
         server.enqueue(MockResponse().setResponseCode(500))
 
         assertEquals(ApiClient.AuthResult.InvalidToken, api.authenticate(host, "t", "d"))
         assertEquals(ApiClient.AuthResult.InvalidToken, api.authenticate(host, "t", "d"))
+        assertEquals(ApiClient.AuthResult.DeviceRejected, api.authenticate(host, "t", "d"))
+        assertEquals(ApiClient.AuthResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP 429"), api.authenticate(host, "t", "d"))
         assertEquals(ApiClient.AuthResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP 500"), api.authenticate(host, "t", "d"))
     }
 ```
@@ -583,6 +612,15 @@ with
     }
 
     @Test
+    fun `deactivated device on auth fails with DEVICE_REJECTED`() = runTest {
+        fake.authCode = 403
+        insertContiguous(now - hour, 5)
+
+        assertEquals(SyncOutcome.Failed(SyncFailure.DEVICE_REJECTED), engine.run())
+        assertEquals(0, fake.submitted.size)
+    }
+
+    @Test
     fun `server on API 1_0 fails with INCOMPATIBLE_SERVER and makes no auth call`() = runTest {
         fake.versionBody = """{"api":"stepcounter","version":"1.0"}"""
         insertContiguous(now - hour, 5)
@@ -646,7 +684,12 @@ with
 /** Blocking client for Step Counter API v1.1 (server/1.1/API.md). Call from a background thread. */
 ```
 
-Replace `data object InvalidCredentials : AuthResult` with `data object InvalidToken : AuthResult`.
+Replace `data object InvalidCredentials : AuthResult` with
+
+```kotlin
+        data object InvalidToken : AuthResult
+        data object DeviceRejected : AuthResult
+```
 
 In `checkApiVersion`, replace `isAtLeast(version, 1, 0)` with `isAtLeast(version, 1, 1)`.
 
@@ -669,7 +712,12 @@ with
             .put("device_guid", deviceGuid)
 ```
 
-Replace `400, 401 -> AuthResult.InvalidCredentials` with `400, 401 -> AuthResult.InvalidToken`.
+Replace `400, 401 -> AuthResult.InvalidCredentials` with
+
+```kotlin
+                400, 401 -> AuthResult.InvalidToken
+                403 -> AuthResult.DeviceRejected
+```
 
 - [ ] **Step 6: Rewrite CredentialStore**
 
@@ -817,6 +865,7 @@ In `app/src/main/java/com/example/stepcounterdemo/sync/SyncEngine.kt`, replace t
                 credentials.jwt = ""
                 throw Stop(SyncOutcome.Failed(SyncFailure.AUTH_FAILED))
             }
+            ApiClient.AuthResult.DeviceRejected -> throw Stop(SyncOutcome.Failed(SyncFailure.DEVICE_REJECTED))
             is ApiClient.AuthResult.Failure -> throw Stop(retry("auth", auth.kind, auth.detail))
         }
 ```
@@ -856,6 +905,7 @@ with
                     when (val a = app.apiClient.authenticate(h, apiToken.trim(), app.deviceGuid)) {
                         is ApiClient.AuthResult.Success -> TestState.Success
                         ApiClient.AuthResult.InvalidToken -> TestState.Failure(app.getString(R.string.sync_auth_failed))
+                        ApiClient.AuthResult.DeviceRejected -> TestState.Failure(app.getString(R.string.sync_device_rejected))
 ```
 
 Replace the body of `fun save()` with:
@@ -949,7 +999,367 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ---
 
-### Task 3: Settings token UX, messages, and README
+### Task 3: Keep back the previous user's windows when another user's token is pasted
+
+**Files:**
+- Modify: `app/src/main/java/com/example/stepcounterdemo/data/StepDao.kt` (two new queries, one changed)
+- Modify: `app/src/main/java/com/example/stepcounterdemo/sync/CredentialStore.kt` (clock, `tokenChangedAt`)
+- Modify: `app/src/main/java/com/example/stepcounterdemo/sync/SyncEngine.kt` (`runLocked`, `session`, new `pendingUnits`)
+- Test: `app/src/test/java/com/example/stepcounterdemo/data/StepDaoTest.kt`
+- Test: `app/src/test/java/com/example/stepcounterdemo/sync/CredentialStoreTest.kt`
+- Test: `app/src/test/java/com/example/stepcounterdemo/sync/SyncEngineTest.kt`
+
+**Interfaces:**
+- Consumes: `CredentialStore.apiToken`, `jwt`, `humanId`, `ApiClient.AuthResult.Success(token, humanId, expiresInSec)` (Task 2).
+- Produces (used by Task 4):
+  - `StepDao.markOtherUser(cutoffMs: Long): Int` (suspend; returns rows marked)
+  - `StepDao.observeOtherUserCount(): Flow<Int>` (rows with `sync_error = 'OTHER_USER'`)
+  - `StepDao.OTHER_USER = "OTHER_USER"` (companion const)
+  - `StepDao.observeRejectedCount()` now excludes `OTHER_USER`
+  - `CredentialStore(prefs, cipher, clock: () -> Long = System::currentTimeMillis)`, `CredentialStore.tokenChangedAt: Long` (var)
+
+- [ ] **Step 1: StepDaoTest**
+
+Add to `app/src/test/java/com/example/stepcounterdemo/data/StepDaoTest.kt` (inside the class):
+
+```kotlin
+    @Test
+    fun `markOtherUser marks unsynced windows before the cutoff and whole guid groups only`() = runTest {
+        dao.insertWindows(
+            listOf(
+                w(0, 100),       // id 1: before cutoff, pending -> marked
+                w(100, 200),     // id 2: before cutoff, synced -> untouched
+                w(200, 300),     // id 3: before cutoff, rejected -> untouched
+                w(900, 1_000),   // id 4: before cutoff, guid G
+                w(1_000, 1_100), // id 5: after cutoff, guid G -> marked with its group
+                w(2_000, 2_100), // id 6: after cutoff -> untouched
+            )
+        )
+        dao.assignGuid(listOf(2), "S")
+        dao.markSynced(listOf("S"), 5)
+        dao.assignGuid(listOf(3), "R")
+        dao.markRejected("R", "MALFORMED")
+        dao.assignGuid(listOf(4, 5), "G")
+
+        assertEquals(3, dao.markOtherUser(cutoffMs = 1_000))
+
+        val byStart = dao.getOverlapping(0, 10_000).associateBy { it.startMs }
+        assertEquals(StepDao.OTHER_USER, byStart.getValue(0).syncError)
+        assertNull(byStart.getValue(100).syncError)
+        assertEquals("MALFORMED", byStart.getValue(200).syncError)
+        assertEquals(StepDao.OTHER_USER, byStart.getValue(900).syncError)
+        assertEquals(StepDao.OTHER_USER, byStart.getValue(1_000).syncError)
+        assertNull(byStart.getValue(2_000).syncError)
+        assertEquals(3, dao.observeOtherUserCount().first())
+        assertEquals(1, dao.observeRejectedCount().first())
+        assertEquals(1, dao.observePendingCount().first())
+    }
+
+    @Test
+    fun `markOtherUser is idempotent`() = runTest {
+        dao.insertWindows(listOf(w(0, 100), w(100, 200)))
+
+        assertEquals(2, dao.markOtherUser(cutoffMs = 1_000))
+        assertEquals(0, dao.markOtherUser(cutoffMs = 1_000))
+    }
+```
+
+- [ ] **Step 2: CredentialStoreTest**
+
+Add to `app/src/test/java/com/example/stepcounterdemo/sync/CredentialStoreTest.kt` (inside the class):
+
+```kotlin
+    @Test
+    fun `tokenChangedAt records when a different non-empty token is written`() {
+        var t = 1_000L
+        val store = CredentialStore(prefs, TestCipher()) { t }
+        assertEquals(0L, store.tokenChangedAt)
+
+        store.apiToken = "sct_a"
+        assertEquals(1_000L, store.tokenChangedAt)
+
+        t = 2_000L
+        store.apiToken = " sct_a\n"
+        assertEquals(1_000L, store.tokenChangedAt)
+
+        store.apiToken = "sct_b"
+        assertEquals(2_000L, store.tokenChangedAt)
+
+        t = 3_000L
+        store.apiToken = ""
+        assertEquals(2_000L, store.tokenChangedAt)
+    }
+
+    @Test
+    fun `clearSecrets and migrate keep tokenChangedAt`() {
+        val store = CredentialStore(prefs, TestCipher()) { 5_000L }
+        store.apiToken = "sct_a"
+        prefs.edit().putString("server_username", "alice").commit()
+
+        store.migrate()
+        store.clearSecrets()
+
+        assertEquals(5_000L, store.tokenChangedAt)
+    }
+```
+
+- [ ] **Step 3: SyncEngineTest**
+
+Add to `app/src/test/java/com/example/stepcounterdemo/sync/SyncEngineTest.kt` (inside the class):
+
+```kotlin
+    @Test
+    fun `switching to another user's token keeps older windows back and uploads only newer ones`() = runTest {
+        credentials.humanId = "human-A" // previous user synced from this phone
+        insertContiguous(now - 3 * hour, 5) // previous user's unsynced steps
+        credentials.apiToken = "sct_user_b"
+        credentials.tokenChangedAt = now - 2 * hour
+        insertContiguous(now - hour, 5) // new user's steps
+
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+
+        val sent = fake.sentMeasurements().single()
+        assertEquals(now - hour, sent.getLong("startTime"))
+        assertEquals("human-1", sent.getString("humanId"))
+        assertEquals("human-1", credentials.humanId)
+        assertEquals(5, dao.observeOtherUserCount().first())
+        assertEquals(0, dao.observePendingCount().first())
+    }
+
+    @Test
+    fun `new token for the same user uploads all pending windows`() = runTest {
+        credentials.humanId = "human-1"
+        insertContiguous(now - 3 * hour, 5)
+        credentials.apiToken = "sct_regenerated"
+        credentials.tokenChangedAt = now - 2 * hour
+        insertContiguous(now - hour, 5)
+
+        assertEquals(SyncOutcome.Success(2, 0), engine.run())
+        assertEquals(0, dao.observeOtherUserCount().first())
+    }
+
+    @Test
+    fun `first configuration uploads windows recorded before the token was set`() = runTest {
+        insertContiguous(now - 3 * hour, 5)
+        credentials.tokenChangedAt = now - 2 * hour
+
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+        assertEquals(0, dao.observeOtherUserCount().first())
+    }
+
+    @Test
+    fun `user change detected on re-auth mid-run stops, next run uploads only the new user's windows`() = runTest {
+        credentials.humanId = "human-A"
+        credentials.jwt = fakeJwt("human-A")
+        credentials.jwtExpiresAt = now + 30 * minute
+        credentials.tokenChangedAt = now - 2 * hour
+        insertContiguous(now - 3 * hour, 5)
+        insertContiguous(now - hour, 5)
+        fake.submitResponses += MockResponse().setResponseCode(401)
+
+        assertEquals(SyncOutcome.Success(0, 0), engine.run())
+        assertEquals(5, dao.observeOtherUserCount().first())
+
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+        val last = fake.submitted.last().getJSONArray("measurements")
+        assertEquals(1, last.length())
+        assertEquals("human-1", last.getJSONObject(0).getString("humanId"))
+    }
+```
+
+- [ ] **Step 4: Run to verify failure**
+
+Run: `source .superpowers/sdd/2026-11-27-api-token-auth/gradle-env.sh && ./gradlew :app:testDebugUnitTest --tests "com.example.stepcounterdemo.sync.*" --tests "com.example.stepcounterdemo.data.StepDaoTest"`
+Expected: FAIL — compilation errors (`markOtherUser`, `observeOtherUserCount`, `OTHER_USER`, `tokenChangedAt` unresolved; `CredentialStore` has no clock parameter).
+
+- [ ] **Step 5: StepDao queries**
+
+In `app/src/main/java/com/example/stepcounterdemo/data/StepDao.kt`, replace
+
+```kotlin
+    @Query("SELECT COUNT(DISTINCT sync_guid) FROM step_window WHERE sync_error IS NOT NULL")
+    abstract fun observeRejectedCount(): Flow<Int>
+}
+```
+
+with
+
+```kotlin
+    @Query("SELECT COUNT(DISTINCT sync_guid) FROM step_window WHERE sync_error IS NOT NULL AND sync_error != 'OTHER_USER'")
+    abstract fun observeRejectedCount(): Flow<Int>
+
+    /**
+     * Marks pending windows of a previous user (started before [cutoffMs]) so they are never
+     * uploaded. Windows sharing a sync_guid with such a window are marked too, so an upload
+     * unit is never split. Returns the number of rows marked.
+     */
+    @Query(
+        "UPDATE step_window SET sync_error = 'OTHER_USER' " +
+            "WHERE synced_at IS NULL AND sync_error IS NULL AND (start_ms < :cutoffMs OR sync_guid IN (" +
+            "SELECT sync_guid FROM step_window WHERE sync_guid IS NOT NULL AND synced_at IS NULL " +
+            "AND sync_error IS NULL AND start_ms < :cutoffMs))"
+    )
+    abstract suspend fun markOtherUser(cutoffMs: Long): Int
+
+    @Query("SELECT COUNT(*) FROM step_window WHERE sync_error = 'OTHER_USER'")
+    abstract fun observeOtherUserCount(): Flow<Int>
+
+    companion object {
+        /** `sync_error` value of windows kept back because they belong to a previous user. */
+        const val OTHER_USER = "OTHER_USER"
+    }
+}
+```
+
+- [ ] **Step 6: CredentialStore clock and tokenChangedAt**
+
+In `app/src/main/java/com/example/stepcounterdemo/sync/CredentialStore.kt`:
+
+Replace the constructor
+
+```kotlin
+class CredentialStore(
+    private val prefs: SharedPreferences,
+    private val cipher: SecretCipher,
+) {
+```
+
+with
+
+```kotlin
+class CredentialStore(
+    private val prefs: SharedPreferences,
+    private val cipher: SecretCipher,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+```
+
+Replace the `apiToken` property with:
+
+```kotlin
+    /**
+     * Server-generated API token pasted by the user. Surrounding whitespace is trimmed on write.
+     * Writing a different non-empty token records [tokenChangedAt].
+     */
+    var apiToken: String
+        get() = readSecret(K_API_TOKEN_ENC)
+        set(value) {
+            val trimmed = value.trim()
+            if (trimmed.isNotEmpty() && trimmed != readSecret(K_API_TOKEN_ENC)) tokenChangedAt = clock()
+            writeSecret(K_API_TOKEN_ENC, trimmed)
+            if (trimmed.isNotEmpty()) prefs.edit().remove(K_NEEDS_REENTRY).apply()
+        }
+
+    /** When a different API token was last saved; windows that started earlier may belong to a previous user. */
+    var tokenChangedAt: Long
+        get() = prefs.getLong(K_TOKEN_CHANGED_AT, 0L)
+        set(value) = prefs.edit().putLong(K_TOKEN_CHANGED_AT, value).apply()
+```
+
+In the companion, after `private const val K_JWT_EXPIRES = "jwt_expires_at"` add:
+
+```kotlin
+        private const val K_TOKEN_CHANGED_AT = "api_token_changed_at"
+```
+
+- [ ] **Step 7: SyncEngine — detect the user change before uploading**
+
+In `app/src/main/java/com/example/stepcounterdemo/sync/SyncEngine.kt`:
+
+Replace `private data class Session(val token: String, val humanId: String)` with
+
+```kotlin
+    private data class Session(val token: String, val humanId: String, val userChanged: Boolean = false)
+```
+
+In `runLocked()`, replace everything from `val windows = dao.getUnsyncedClosed(clock() - CLOSE_DELAY_MS)` through `var session = session(host, forceRefresh = false)` with:
+
+```kotlin
+        val closedBefore = clock() - CLOSE_DELAY_MS
+        var units = pendingUnits(closedBefore)
+        if (units.isEmpty()) return SyncOutcome.Success(0, 0)
+
+        var session = session(host, forceRefresh = false)
+        if (session.userChanged) {
+            units = pendingUnits(closedBefore) // the previous user's windows are now excluded
+            if (units.isEmpty()) return SyncOutcome.Success(0, 0)
+        }
+```
+
+In the batch loop, replace
+
+```kotlin
+            if (result is ApiClient.BatchResult.Unauthorized) {
+                session = session(host, forceRefresh = true)
+                result = api.submitBatch(host, session.token, batch.map { it.toMeasurement(session.humanId) })
+            }
+```
+
+with
+
+```kotlin
+            if (result is ApiClient.BatchResult.Unauthorized) {
+                session = session(host, forceRefresh = true)
+                // Remaining units may contain the previous user's windows; the next run recomputes them.
+                if (session.userChanged) return SyncOutcome.Success(accepted, rejected)
+                result = api.submitBatch(host, session.token, batch.map { it.toMeasurement(session.humanId) })
+            }
+```
+
+Add this method right after `runLocked()`:
+
+```kotlin
+    /** Coalesces closed pending windows and assigns + persists GUIDs before anything is sent. */
+    private suspend fun pendingUnits(closedBefore: Long): List<UploadUnit> =
+        WindowCoalescer.coalesce(dao.getUnsyncedClosed(closedBefore)).map { unit ->
+            if (unit.guid != null) unit else {
+                val guid = newGuid()
+                dao.assignGuid(unit.windowIds, guid) // persisted before sending, so retries reuse it
+                unit.copy(guid = guid)
+            }
+        }
+```
+
+Change `private fun session(host: String, forceRefresh: Boolean): Session` to `private suspend fun session(host: String, forceRefresh: Boolean): Session`, and replace its `is ApiClient.AuthResult.Success -> { ... }` branch with:
+
+```kotlin
+            is ApiClient.AuthResult.Success -> {
+                val previous = credentials.humanId
+                val userChanged = previous.isNotEmpty() && previous != auth.humanId
+                if (userChanged) {
+                    // Mark before storing the new humanId: if we die in between, the next run detects it again.
+                    val held = dao.markOtherUser(credentials.tokenChangedAt)
+                    Log.w("SyncEngine", "API token belongs to another user; kept back $held windows of the previous user")
+                }
+                credentials.jwt = auth.token
+                credentials.humanId = auth.humanId
+                credentials.jwtExpiresAt = now + auth.expiresInSec * 1_000
+                Session(auth.token, auth.humanId, userChanged)
+            }
+```
+
+- [ ] **Step 8: Run to verify pass**
+
+Run: `source .superpowers/sdd/2026-11-27-api-token-auth/gradle-env.sh && ./gradlew :app:testDebugUnitTest`
+Expected: BUILD SUCCESSFUL (whole suite, including the new DAO, store and engine tests).
+
+- [ ] **Step 9: Commit**
+
+```bash
+git add app/src/main/java/com/example/stepcounterdemo/data/StepDao.kt \
+        app/src/main/java/com/example/stepcounterdemo/sync/CredentialStore.kt \
+        app/src/main/java/com/example/stepcounterdemo/sync/SyncEngine.kt \
+        app/src/test/java/com/example/stepcounterdemo/data/StepDaoTest.kt \
+        app/src/test/java/com/example/stepcounterdemo/sync/CredentialStoreTest.kt \
+        app/src/test/java/com/example/stepcounterdemo/sync/SyncEngineTest.kt
+git commit -m "feat: never upload a previous user's unsynced steps after another user's token is saved
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+```
+
+---
+
+### Task 4: Settings token UX, messages, and README
 
 **Files:**
 - Modify: `app/src/main/java/com/example/stepcounterdemo/SettingsViewModel.kt`
@@ -958,8 +1368,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Modify: `README.md`
 
 **Interfaces:**
-- Consumes: `CredentialStore.needsReentry`, `CredentialStore.apiToken`, `SettingsViewModel.apiToken`, `R.string.settings_api_token` (Task 2).
-- Produces: `SettingsViewModel.needsReentry: Boolean` (Compose state, read-only outside); strings `settings_show_token`, `settings_hide_token`, `settings_token_reentry_hint`.
+- Consumes: `CredentialStore.needsReentry`, `CredentialStore.apiToken`, `SettingsViewModel.apiToken`, `R.string.settings_api_token` (Task 2); `StepDao.observeOtherUserCount()` (Task 3).
+- Produces: `SettingsViewModel.needsReentry: Boolean` (Compose state, read-only outside), `SettingsViewModel.otherUserCount: StateFlow<Int>`; strings `settings_show_token`, `settings_hide_token`, `settings_token_reentry_hint`, `sync_other_user`.
 
 There are no ViewModel/Compose unit tests in this project; this task is verified by build, lint, and the manual check in Step 7.
 
@@ -974,6 +1384,12 @@ In `app/src/main/res/values/strings.xml`:
     <string name="settings_token_reentry_hint">Vložte API token od správce</string>
 ```
 
+- after `<string name="sync_rejected">Odmítnuto serverem: %1$d</string>` add
+
+```xml
+    <string name="sync_other_user">Záznamy předchozího uživatele, neodeslané: %1$d (jsou v exportu CSV)</string>
+```
+
 - replace `<string name="sync_auth_failed">Autentizace selhala</string>` with `<string name="sync_auth_failed">Neplatný nebo zrušený API token</string>`
 - replace `<string name="settings_api_incompatible">Server API %s není podporováno (vyžadováno ≥ 1.0)</string>` with `<string name="settings_api_incompatible">Server API %s není podporováno (vyžadováno ≥ 1.1)</string>`
 
@@ -984,6 +1400,12 @@ In `app/src/main/res/values-en/strings.xml`:
     <string name="settings_show_token">Show</string>
     <string name="settings_hide_token">Hide</string>
     <string name="settings_token_reentry_hint">Paste the API token from your administrator</string>
+```
+
+- after `<string name="sync_rejected">Rejected by server: %1$d</string>` add
+
+```xml
+    <string name="sync_other_user">Records of the previous user, not uploaded: %1$d (included in CSV export)</string>
 ```
 
 - replace `<string name="sync_auth_failed">Authentication failed</string>` with `<string name="sync_auth_failed">Invalid or revoked API token</string>`
@@ -1004,6 +1426,13 @@ In `fun save()`, after `hasCredentials = credentials.hasCredentials()` add:
         needsReentry = credentials.needsReentry
 ```
 
+After the `rejectedCount` property add:
+
+```kotlin
+    val otherUserCount: StateFlow<Int> = app.stepDao.observeOtherUserCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+```
+
 - [ ] **Step 3: Token field with show/hide toggle and re-entry hint**
 
 In `app/src/main/java/com/example/stepcounterdemo/ui/SettingsScreen.kt`:
@@ -1019,6 +1448,20 @@ Next to `var showExport by remember { mutableStateOf(false) }` add:
 
 ```kotlin
     var showToken by remember { mutableStateOf(false) }
+```
+
+Next to `val rejected by viewModel.rejectedCount.collectAsStateWithLifecycle()` add:
+
+```kotlin
+    val otherUser by viewModel.otherUserCount.collectAsStateWithLifecycle()
+```
+
+After the `if (rejected > 0) { ... }` block in the sync section add:
+
+```kotlin
+        if (otherUser > 0) {
+            Text(stringResource(R.string.sync_other_user, otherUser), style = MaterialTheme.typography.bodySmall)
+        }
 ```
 
 Replace the API token `OutlinedTextField` added in Task 2 with:
@@ -1061,7 +1504,7 @@ Then run `grep -n "v1.0\|1.0/API\|password" README.md` and confirm the only rema
 - [ ] **Step 5: Build, lint, and run all unit tests**
 
 Run: `source .superpowers/sdd/2026-11-27-api-token-auth/gradle-env.sh && ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest`
-Expected: BUILD SUCCESSFUL; lint reports no new errors (in particular no `MissingTranslation` for the three new strings).
+Expected: BUILD SUCCESSFUL; lint reports no new errors (in particular no `MissingTranslation` for the four new strings).
 
 - [ ] **Step 6: Commit**
 

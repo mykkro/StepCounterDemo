@@ -53,13 +53,20 @@ Response 200: unchanged from 1.0 (`token`, `session_guid`, `expires_in`, same JW
 `sub` is still the client user GUID). The device is auto-registered on first auth (upsert on
 `device_guid`) exactly as in 1.0.
 
-Errors:
+Errors (each with a JSON body `{"error": "<CODE>", "detail": "<optional text>"}`):
 
-| HTTP | Condition |
-|------|-----------|
-| 400  | Missing or invalid fields |
-| 401  | Unknown or revoked API token |
-| 422  | Unknown `device_type` |
+| HTTP | `error` | Condition |
+|------|---------|-----------|
+| 400  | `MALFORMED` | Missing or invalid fields |
+| 401  | `INVALID_TOKEN` | Unknown or revoked API token |
+| 403  | `DEVICE_INACTIVE` | The device is registered but deactivated |
+| 422  | `UNKNOWN_DEVICE_TYPE` | Unknown `device_type` |
+| 429  | `RATE_LIMITED` | Too many auth attempts; may include a `Retry-After` header |
+
+`expires_in` is the JWT lifetime in seconds; clients must use the returned value and not
+assume 3600.
+
+The server must not log the request body of `/api/devices/auth` (it contains the token).
 
 ### Token requirements (normative, for the server implementer)
 
@@ -77,6 +84,13 @@ Errors:
 
 `POST /api/devices/measurements/stepcounter` — unchanged from 1.0.
 
+### Open question for the server team (not changed in 1.1)
+
+Background sync re-authenticates whenever the JWT expires, so a server "session" is an
+arbitrary slice of time (about an hour), not a meaningful unit such as a workout. This was
+already true in 1.0. If training-plan pairing needs sessions to mean something, that needs
+its own design.
+
 ## Part 2 — App changes
 
 ### `ApiClient`
@@ -84,6 +98,10 @@ Errors:
 - `authenticate(host: String, apiToken: String, deviceGuid: String): AuthResult` sends
   `{api_token, device_guid, device_type}`.
 - `AuthResult.InvalidCredentials` is renamed `AuthResult.InvalidToken`; returned for HTTP 400 and 401.
+  (400 stays mapped to `InvalidToken` as a fallback; the app does not parse the error body.)
+- New `AuthResult.DeviceRejected` for HTTP 403; `SyncEngine` maps it to `SyncFailure.DEVICE_REJECTED`
+  and Test connection shows the existing "device rejected" message.
+- 429 and other codes stay `AuthResult.Failure` (sync retries later).
 - `checkApiVersion` treats versions below 1.1 as `Incompatible`.
 - The token is sent as given; the app does not validate its format.
 
@@ -134,6 +152,33 @@ silently going to `NotConfigured`, and Settings shows the re-entry hint.
 - Authenticates with `credentials.apiToken`; uses `credentials.jwt` for the cached JWT.
 - `InvalidToken` → clear JWT, report `AUTH_FAILED` (same flow as today's invalid credentials).
 
+### Switching to another user's token
+
+A phone may be handed to another person and given that person's token while it still holds
+unsynced windows of the previous user. Measurements carry the `humanId` of the current login,
+so without a guard those windows would be uploaded as the new user's steps.
+
+- `CredentialStore` gets `tokenChangedAt: Long` (pref `api_token_changed_at`, default 0) and a
+  constructor clock (`clock: () -> Long = System::currentTimeMillis`). The `apiToken` setter
+  sets `tokenChangedAt = clock()` whenever a non-empty value different from the stored one is
+  written. `clearSecrets()` and `migrate()` do not touch it.
+- On a successful auth, `SyncEngine` compares the stored `humanId` with the JWT `sub`. If the
+  stored one is non-empty and different, the user changed: before uploading anything it marks
+  every unsynced, not-yet-rejected window that started before `tokenChangedAt` with
+  `sync_error = "OTHER_USER"` (plus any window sharing a `sync_guid` with such a window, so an
+  upload unit is never split). Then it stores the new `humanId` and recomputes the upload units,
+  so only windows recorded after the token change are sent.
+- If the user change is detected on a re-auth in the middle of a run, the run stops after the
+  batches already sent and returns `Success` with the counts so far; the next run picks up
+  the remaining windows.
+- First-ever configuration (stored `humanId` empty) and a new token for the same user
+  (same `sub`) mark nothing.
+- `OTHER_USER` windows are never uploaded, stay in local history and CSV export, and are not
+  counted as "rejected by server". `StepDao` gets
+  `markOtherUser(cutoffMs: Long): Int` and `observeOtherUserCount(): Flow<Int>`;
+  `observeRejectedCount()` excludes `OTHER_USER`. Settings shows
+  "Records of the previous user, not uploaded: N (included in CSV export)" when N > 0.
+
 ### Strings (cs default + en)
 
 - Remove `settings_username`, `settings_password`.
@@ -156,6 +201,9 @@ setup instructions (server URL + pasted API token; server must be API 1.1+).
 | Keystore key lost | Secrets wiped, `needsReentry`, user pastes token again |
 | Upgraded from password install | Old secrets wiped, `needsReentry`, user pastes token |
 | Pasted with whitespace/newline | Trimmed on save and on test |
+| Device deactivated on server (auth 403) | `DEVICE_REJECTED`, existing "device rejected" message |
+| Auth rate-limited (429) | Retry later (existing `Retry` path) |
+| Another user's token pasted with unsynced windows | Older windows marked `OTHER_USER`, not uploaded, counted in Settings; newer ones upload as the new user |
 
 ## Testing (TDD)
 
@@ -167,7 +215,10 @@ setup instructions (server URL + pasted API token; server must be API 1.1+).
   the legacy keys and sets `needsReentry`; `migrate()` on a clean install leaves `needsReentry` false;
   `migrate()` is idempotent; setting a token clears `needsReentry`.
 - **SyncEngineTest:** existing tests switched from password to token; `InvalidToken` → `AUTH_FAILED`
-  with JWT cleared.
+  with JWT cleared; auth 403 → `DEVICE_REJECTED`; switching to another user's token keeps older
+  windows back and uploads only newer ones; same user and first configuration upload everything.
+- **StepDaoTest:** `markOtherUser` marks windows before the cutoff and whole `sync_guid` groups,
+  leaves synced/rejected/newer windows alone; rejected count excludes `OTHER_USER`.
 
 ## Out of scope
 
