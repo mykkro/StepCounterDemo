@@ -37,6 +37,9 @@ class SyncEngineTest {
         var authCode = 200
         val authCalls = AtomicInteger()
         val authBodies = mutableListOf<JSONObject>()
+        var subForToken: (String) -> String = { "human-1" }
+        /** Runs once, while the next auth request is in flight (simulates Settings saving meanwhile). */
+        var duringAuth: (() -> Unit)? = null
         val submitResponses = ArrayDeque<MockResponse>()
         val submitted = mutableListOf<JSONObject>()
 
@@ -45,9 +48,11 @@ class SyncEngineTest {
             "/api/devices/stepcounter/version" -> MockResponse().setBody(versionBody)
             "/api/devices/auth" -> {
                 authCalls.incrementAndGet()
-                authBodies += JSONObject(request.body.readUtf8())
+                val authBody = JSONObject(request.body.readUtf8())
+                authBodies += authBody
+                duringAuth?.also { duringAuth = null }?.invoke()
                 if (authCode == 200) {
-                    MockResponse().setBody("""{"token":"${fakeJwt("human-1")}","session_guid":"s","expires_in":3600}""")
+                    MockResponse().setBody("""{"token":"${fakeJwt(subForToken(authBody.getString("api_token")))}","session_guid":"s","expires_in":3600}""")
                 } else MockResponse().setResponseCode(authCode)
             }
             "/api/devices/measurements/stepcounter" -> {
@@ -394,5 +399,28 @@ class SyncEngineTest {
         val last = fake.submitted.last().getJSONArray("measurements")
         assertEquals(1, last.length())
         assertEquals("human-1", last.getJSONObject(0).getString("humanId"))
+    }
+
+    @Test
+    fun `token saved for another user while auth is in flight never uploads the new user's steps as the old user`() = runTest {
+        fake.subForToken = { if (it == "sct_user_a") "human-A" else "human-1" }
+        credentials.apiToken = "sct_user_a"
+        credentials.humanId = "human-A"
+        insertContiguous(now - 3 * hour, 5) // user A's pending steps
+        insertContiguous(now - hour, 5) // recorded after the switch below
+        fake.duringAuth = { // what SettingsViewModel.save() does
+            credentials.apiToken = "sct_user_b"
+            credentials.tokenChangedAt = now - 2 * hour
+            credentials.jwt = ""
+        }
+
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+
+        val sent = fake.sentMeasurements().single()
+        assertEquals(now - hour, sent.getLong("startTime"))
+        assertEquals("human-1", sent.getString("humanId"))
+        assertEquals("human-1", credentials.humanId)
+        assertEquals(fakeJwt("human-1"), credentials.jwt)
+        assertEquals(5, dao.observeOtherUserCount().first())
     }
 }

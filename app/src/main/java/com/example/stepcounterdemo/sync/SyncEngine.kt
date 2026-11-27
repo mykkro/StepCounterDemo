@@ -111,7 +111,8 @@ class SyncEngine(
         ) {
             return Session(credentials.jwt, credentials.humanId)
         }
-        return when (val auth = api.authenticate(host, credentials.apiToken, deviceGuid())) {
+        val usedToken = credentials.apiToken
+        return when (val auth = api.authenticate(host, usedToken, deviceGuid())) {
             is ApiClient.AuthResult.Success -> {
                 val previous = credentials.humanId
                 val userChanged = previous.isNotEmpty() && previous != auth.humanId
@@ -123,6 +124,14 @@ class SyncEngine(
                 credentials.jwt = auth.token
                 credentials.humanId = auth.humanId
                 credentials.jwtExpiresAt = now + auth.expiresInSec * 1_000
+                // Settings may have saved another token while we were authenticating (save() runs outside
+                // the sync lock). Checked after our writes, so a save racing them is always seen: drop the
+                // old user's JWT and authenticate again with the new token.
+                if (credentials.apiToken != usedToken) {
+                    credentials.jwt = ""
+                    val again = session(host, forceRefresh = true)
+                    return again.copy(userChanged = userChanged || again.userChanged)
+                }
                 Session(auth.token, auth.humanId, userChanged)
             }
             ApiClient.AuthResult.InvalidToken -> {
