@@ -36,8 +36,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val credentials = app.credentials
 
     var host by mutableStateOf(credentials.host)
-    var username by mutableStateOf(credentials.username)
-    var password by mutableStateOf(credentials.password)
+    var apiToken by mutableStateOf(credentials.apiToken)
     var goalInput by mutableStateOf(app.settings.goalValue.toString())
     var hasCredentials by mutableStateOf(credentials.hasCredentials())
         private set
@@ -89,9 +88,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     TestState.Failure(app.getString(R.string.settings_api_incompatible, v.serverVersion))
                 is ApiClient.VersionResult.Failure -> TestState.Failure(connectionError(v.kind, v.detail))
                 ApiClient.VersionResult.Compatible ->
-                    when (val a = app.apiClient.authenticate(h, username.trim(), password, app.deviceGuid)) {
+                    when (val a = app.apiClient.authenticate(h, apiToken.trim(), app.deviceGuid)) {
                         is ApiClient.AuthResult.Success -> TestState.Success
-                        ApiClient.AuthResult.InvalidCredentials -> TestState.Failure(app.getString(R.string.sync_auth_failed))
+                        ApiClient.AuthResult.InvalidToken -> TestState.Failure(app.getString(R.string.sync_auth_failed))
+                        ApiClient.AuthResult.DeviceRejected -> TestState.Failure(app.getString(R.string.sync_device_rejected))
                         is ApiClient.AuthResult.Failure -> TestState.Failure(connectionError(a.kind, a.detail))
                     }
             }
@@ -100,9 +100,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun save() {
         credentials.host = host.trim()
-        credentials.username = username.trim()
-        credentials.password = password
-        credentials.token = ""
+        credentials.apiToken = apiToken
+        apiToken = credentials.apiToken
+        credentials.jwt = ""
         hasCredentials = credentials.hasCredentials()
         if (hasCredentials) SyncScheduler.schedulePeriodic(app) else SyncScheduler.cancelPeriodic(app)
         _saved.value = true

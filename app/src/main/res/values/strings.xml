@@ -3,8 +3,7 @@
     <string name="steps">kroků</string>
     <string name="notification_title">Krokoměr</string>
     <string name="settings_host">URL serveru</string>
-    <string name="settings_username">Uživatelské jméno</string>
-    <string name="settings_password">Heslo</string>
+    <string name="settings_api_token">API token</string>
     <string name="settings_test_connection">Test připojení</string>
     <string name="settings_connection_ok">Připojení úspěšné</string>
     <string name="save">Uložit</string>

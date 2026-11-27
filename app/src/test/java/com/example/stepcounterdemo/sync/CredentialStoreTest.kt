@@ -21,46 +21,139 @@ class CredentialStoreTest {
     @Test
     fun `secrets round trip and are not stored in plaintext`() {
         val store = CredentialStore(prefs, TestCipher())
-        store.password = "hunter2"
-        store.token = "jwt-abc"
+        store.apiToken = "sct_secret"
+        store.jwt = "jwt-abc"
 
-        assertEquals("hunter2", store.password)
-        assertEquals("jwt-abc", store.token)
-        assertFalse(prefs.all.values.any { it.toString().contains("hunter2") })
+        assertEquals("sct_secret", store.apiToken)
+        assertEquals("jwt-abc", store.jwt)
+        assertTrue(prefs.contains("api_token_enc"))
+        assertFalse(prefs.all.values.any { it.toString().contains("sct_secret") })
         assertFalse(prefs.all.values.any { it.toString().contains("jwt-abc") })
     }
 
     @Test
-    fun `hasCredentials needs host, username and password`() {
+    fun `api token is trimmed on write`() {
         val store = CredentialStore(prefs, TestCipher())
-        assertFalse(store.hasCredentials())
-        store.host = "https://example.org"
-        store.username = "u"
-        assertFalse(store.hasCredentials())
-        store.password = "p"
-        assertTrue(store.hasCredentials())
+        store.apiToken = "  sct_abc\n"
+        assertEquals("sct_abc", store.apiToken)
     }
 
     @Test
-    fun `migratePlaintext moves v1 values and deletes them`() {
+    fun `whitespace-only api token is stored as empty`() {
+        val store = CredentialStore(prefs, TestCipher())
+        store.apiToken = " \n "
+        assertEquals("", store.apiToken)
+        assertFalse(prefs.contains("api_token_enc"))
+    }
+
+    @Test
+    fun `hasCredentials needs host and api token`() {
+        val store = CredentialStore(prefs, TestCipher())
+        assertFalse(store.hasCredentials())
+        store.host = "https://example.org"
+        assertFalse(store.hasCredentials())
+        store.apiToken = "sct_abc"
+        assertTrue(store.hasCredentials())
+        store.host = " "
+        assertFalse(store.hasCredentials())
+    }
+
+    @Test
+    fun `migrate from a password install wipes legacy credentials and requires re-entry`() {
+        val store = CredentialStore(prefs, TestCipher())
+        store.host = "https://example.org"
+        store.humanId = "human-1"
+        store.jwt = "old-jwt"
+        store.jwtExpiresAt = 123L
+        prefs.edit()
+            .putString("server_username", "alice")
+            .putString("server_password_enc", "ZW5jcnlwdGVk")
+            .commit()
+
+        store.migrate()
+
+        assertFalse(prefs.contains("server_username"))
+        assertFalse(prefs.contains("server_password_enc"))
+        assertEquals("", store.jwt)
+        assertEquals(0L, store.jwtExpiresAt)
+        assertTrue(store.needsReentry)
+        assertEquals("https://example.org", store.host)
+        assertEquals("human-1", store.humanId)
+        assertFalse(store.hasCredentials())
+    }
+
+    @Test
+    fun `migrate from a v1 plaintext install wipes legacy values and requires re-entry`() {
         prefs.edit().putString("server_password", "old-pass").putString("jwt_token", "old-jwt").commit()
         val store = CredentialStore(prefs, TestCipher())
 
-        store.migratePlaintext()
+        store.migrate()
 
-        assertEquals("old-pass", store.password)
-        assertEquals("old-jwt", store.token)
         assertFalse(prefs.contains("server_password"))
         assertFalse(prefs.contains("jwt_token"))
+        assertTrue(store.needsReentry)
+    }
+
+    @Test
+    fun `migrate on a clean install changes nothing`() {
+        val store = CredentialStore(prefs, TestCipher())
+
+        store.migrate()
+
+        assertFalse(store.needsReentry)
+        assertTrue(prefs.all.isEmpty())
+    }
+
+    @Test
+    fun `migrate keeps api token and cached jwt of an already migrated install`() {
+        val store = CredentialStore(prefs, TestCipher())
+        store.host = "https://example.org"
+        store.apiToken = "sct_abc"
+        store.jwt = "live-jwt"
+        store.jwtExpiresAt = 999L
+
+        store.migrate()
+        store.migrate()
+
+        assertEquals("sct_abc", store.apiToken)
+        assertEquals("live-jwt", store.jwt)
+        assertEquals(999L, store.jwtExpiresAt)
+        assertFalse(store.needsReentry)
+    }
+
+    @Test
+    fun `migrate is idempotent after wiping a password install`() {
+        prefs.edit().putString("server_username", "alice").commit()
+        val store = CredentialStore(prefs, TestCipher())
+        store.migrate()
+        store.apiToken = "sct_new"
+        store.jwt = "fresh-jwt"
+
+        store.migrate()
+
+        assertEquals("sct_new", store.apiToken)
+        assertEquals("fresh-jwt", store.jwt)
+        assertFalse(store.needsReentry)
+    }
+
+    @Test
+    fun `blank legacy username alone is not a configured install`() {
+        prefs.edit().putString("server_username", "").commit()
+        val store = CredentialStore(prefs, TestCipher())
+
+        store.migrate()
+
+        assertFalse(prefs.contains("server_username"))
+        assertFalse(store.needsReentry)
     }
 
     @Test
     fun `undecryptable secret is cleared and reads as empty`() {
-        CredentialStore(prefs, TestCipher()).password = "p"
+        CredentialStore(prefs, TestCipher()).apiToken = "sct_abc"
         val withOtherKey = CredentialStore(prefs, TestCipher())
 
-        assertEquals("", withOtherKey.password)
-        assertFalse(prefs.contains("server_password_enc"))
+        assertEquals("", withOtherKey.apiToken)
+        assertFalse(prefs.contains("api_token_enc"))
     }
 
     private class ThrowingCipher(private val error: Exception) : SecretCipher {
@@ -70,25 +163,25 @@ class CredentialStoreTest {
 
     @Test
     fun `permanent decryption failure clears secrets and requires re-entry`() {
-        CredentialStore(prefs, TestCipher()).password = "p"
+        CredentialStore(prefs, TestCipher()).apiToken = "sct_abc"
         val store = CredentialStore(prefs, TestCipher())
         assertFalse(store.needsReentry)
 
-        assertEquals("", store.password)
+        assertEquals("", store.apiToken)
 
         assertTrue(store.needsReentry)
-        assertFalse(prefs.contains("server_password_enc"))
+        assertFalse(prefs.contains("api_token_enc"))
     }
 
     @Test
     fun `transient decryption failure does not clear secrets`() {
-        CredentialStore(prefs, TestCipher()).password = "p"
+        CredentialStore(prefs, TestCipher()).apiToken = "sct_abc"
         val store = CredentialStore(prefs, ThrowingCipher(RuntimeException("keystore busy")))
 
-        assertEquals("", store.password)
+        assertEquals("", store.apiToken)
 
         assertFalse(store.needsReentry)
-        assertTrue(prefs.contains("server_password_enc"))
+        assertTrue(prefs.contains("api_token_enc"))
     }
 
     @Test
@@ -103,15 +196,26 @@ class CredentialStoreTest {
     }
 
     @Test
-    fun `setting a password clears the re-entry flag`() {
-        CredentialStore(prefs, TestCipher()).password = "p"
+    fun `setting an api token clears the re-entry flag`() {
+        CredentialStore(prefs, TestCipher()).apiToken = "sct_abc"
         val store = CredentialStore(prefs, TestCipher())
-        store.password
+        store.apiToken
         assertTrue(store.needsReentry)
 
-        store.password = "new"
+        store.apiToken = "sct_new"
 
         assertFalse(store.needsReentry)
-        assertEquals("new", store.password)
+        assertEquals("sct_new", store.apiToken)
+    }
+
+    @Test
+    fun `setting an empty api token keeps the re-entry flag`() {
+        prefs.edit().putString("server_username", "alice").commit()
+        val store = CredentialStore(prefs, TestCipher())
+        store.migrate()
+
+        store.apiToken = "  "
+
+        assertTrue(store.needsReentry)
     }
 }

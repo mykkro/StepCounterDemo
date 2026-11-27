@@ -27,13 +27,15 @@ class ApiClientTest {
     private val m = ApiClient.Measurement("2a3f8c1d-45e6-7890-12ab-34cd56ef7890", "human-1", 1_000, 2_000, 42)
 
     @Test
-    fun `version 1_0 and newer are compatible, older is not`() {
-        server.enqueue(MockResponse().setBody("""{"api":"stepcounter","version":"1.0"}"""))
-        server.enqueue(MockResponse().setBody("""{"version":"2.3"}"""))
+    fun `version 1_1 and newer are compatible, older is not`() {
+        server.enqueue(MockResponse().setBody("""{"api":"stepcounter","version":"1.1"}"""))
+        server.enqueue(MockResponse().setBody("""{"version":"2.0"}"""))
+        server.enqueue(MockResponse().setBody("""{"version":"1.0"}"""))
         server.enqueue(MockResponse().setBody("""{"version":"0.9"}"""))
 
         assertEquals(ApiClient.VersionResult.Compatible, api.checkApiVersion(host))
         assertEquals(ApiClient.VersionResult.Compatible, api.checkApiVersion(host))
+        assertEquals(ApiClient.VersionResult.Incompatible("1.0"), api.checkApiVersion(host))
         assertEquals(ApiClient.VersionResult.Incompatible("0.9"), api.checkApiVersion(host))
         assertEquals("/api/devices/stepcounter/version", server.takeRequest().path)
     }
@@ -42,14 +44,14 @@ class ApiClientTest {
     fun `unreachable host is UNREACHABLE for version, auth and submit`() {
         server.shutdown()
         assertEquals(ApiErrorKind.UNREACHABLE, (api.checkApiVersion(host) as ApiClient.VersionResult.Failure).kind)
-        assertEquals(ApiErrorKind.UNREACHABLE, (api.authenticate(host, "u", "p", "d") as ApiClient.AuthResult.Failure).kind)
+        assertEquals(ApiErrorKind.UNREACHABLE, (api.authenticate(host, "tok", "d") as ApiClient.AuthResult.Failure).kind)
         assertEquals(ApiErrorKind.UNREACHABLE, (api.submitBatch(host, "t", listOf(m)) as ApiClient.BatchResult.NetworkError).kind)
     }
 
     @Test
     fun `invalid URL is INVALID_URL`() {
         assertEquals(ApiErrorKind.INVALID_URL, (api.checkApiVersion("http") as ApiClient.VersionResult.Failure).kind)
-        assertEquals(ApiErrorKind.INVALID_URL, (api.authenticate("http", "u", "p", "d") as ApiClient.AuthResult.Failure).kind)
+        assertEquals(ApiErrorKind.INVALID_URL, (api.authenticate("http", "tok", "d") as ApiClient.AuthResult.Failure).kind)
         assertEquals(ApiErrorKind.INVALID_URL, (api.submitBatch("http", "t", listOf(m)) as ApiClient.BatchResult.NetworkError).kind)
     }
 
@@ -66,25 +68,36 @@ class ApiClientTest {
     }
 
     @Test
-    fun `authenticate parses token, sub and lifetime`() {
+    fun `authenticate sends the API token and parses token, sub and lifetime`() {
         val jwt = fakeJwt("human-1")
         server.enqueue(MockResponse().setBody("""{"token":"$jwt","session_guid":"s","expires_in":3600}"""))
 
-        val result = api.authenticate(host, "user", "pass", "dev-1")
+        val result = api.authenticate(host, "sct_abc", "dev-1")
 
         assertEquals(ApiClient.AuthResult.Success(jwt, "human-1", 3600), result)
-        val body = JSONObject(server.takeRequest().body.readUtf8())
-        assertEquals("stepcounter", body.getString("device_type"))
+        val request = server.takeRequest()
+        assertEquals("/api/devices/auth", request.path)
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("sct_abc", body.getString("api_token"))
         assertEquals("dev-1", body.getString("device_guid"))
+        assertEquals("stepcounter", body.getString("device_type"))
+        assertEquals(false, body.has("username"))
+        assertEquals(false, body.has("password"))
     }
 
     @Test
-    fun `authenticate 401 is InvalidCredentials, 500 is Failure`() {
-        server.enqueue(MockResponse().setResponseCode(401))
+    fun `authenticate maps 401 and 400 to InvalidToken, 403 to DeviceRejected, others to Failure`() {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":"INVALID_TOKEN"}"""))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"MALFORMED"}"""))
+        server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":"DEVICE_INACTIVE"}"""))
+        server.enqueue(MockResponse().setResponseCode(429))
         server.enqueue(MockResponse().setResponseCode(500))
 
-        assertEquals(ApiClient.AuthResult.InvalidCredentials, api.authenticate(host, "u", "p", "d"))
-        assertEquals(ApiClient.AuthResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP 500"), api.authenticate(host, "u", "p", "d"))
+        assertEquals(ApiClient.AuthResult.InvalidToken, api.authenticate(host, "t", "d"))
+        assertEquals(ApiClient.AuthResult.InvalidToken, api.authenticate(host, "t", "d"))
+        assertEquals(ApiClient.AuthResult.DeviceRejected, api.authenticate(host, "t", "d"))
+        assertEquals(ApiClient.AuthResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP 429"), api.authenticate(host, "t", "d"))
+        assertEquals(ApiClient.AuthResult.Failure(ApiErrorKind.HTTP_ERROR, "HTTP 500"), api.authenticate(host, "t", "d"))
     }
 
     @Test

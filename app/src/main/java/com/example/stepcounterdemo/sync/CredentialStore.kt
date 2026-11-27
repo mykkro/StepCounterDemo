@@ -7,7 +7,7 @@ import java.security.UnrecoverableKeyException
 import java.util.Base64
 import javax.crypto.AEADBadTagException
 
-/** Server settings. Password and JWT are encrypted; host, username and humanId are plain. */
+/** Server settings. API token and JWT are encrypted; host and humanId are plain. */
 class CredentialStore(
     private val prefs: SharedPreferences,
     private val cipher: SecretCipher,
@@ -16,44 +16,50 @@ class CredentialStore(
         get() = prefs.getString(K_HOST, "") ?: ""
         set(value) = prefs.edit().putString(K_HOST, value).apply()
 
-    var username: String
-        get() = prefs.getString(K_USERNAME, "") ?: ""
-        set(value) = prefs.edit().putString(K_USERNAME, value).apply()
-
     var humanId: String
         get() = prefs.getString(K_HUMAN_ID, "") ?: ""
         set(value) = prefs.edit().putString(K_HUMAN_ID, value).apply()
 
-    var tokenExpiresAt: Long
-        get() = prefs.getLong(K_TOKEN_EXPIRES, 0L)
-        set(value) = prefs.edit().putLong(K_TOKEN_EXPIRES, value).apply()
-
-    var password: String
-        get() = readSecret(K_PASSWORD_ENC)
+    /** Server-generated API token pasted by the user. Surrounding whitespace is trimmed on write. */
+    var apiToken: String
+        get() = readSecret(K_API_TOKEN_ENC)
         set(value) {
-            writeSecret(K_PASSWORD_ENC, value)
-            if (value.isNotEmpty()) prefs.edit().remove(K_NEEDS_REENTRY).apply()
+            val trimmed = value.trim()
+            writeSecret(K_API_TOKEN_ENC, trimmed)
+            if (trimmed.isNotEmpty()) prefs.edit().remove(K_NEEDS_REENTRY).apply()
         }
 
-    /** True after a permanent decryption failure wiped the secrets; the user must re-enter the password. */
+    /** True after the API token was wiped (lost Keystore key or upgrade from password login); the user must paste it again. */
     val needsReentry: Boolean
         get() = prefs.getBoolean(K_NEEDS_REENTRY, false)
 
-    var token: String
-        get() = readSecret(K_TOKEN_ENC)
-        set(value) = writeSecret(K_TOKEN_ENC, value)
+    /** Short-lived JWT obtained by exchanging the API token. */
+    var jwt: String
+        get() = readSecret(K_JWT_ENC)
+        set(value) = writeSecret(K_JWT_ENC, value)
 
-    fun hasCredentials(): Boolean = host.isNotBlank() && username.isNotBlank() && password.isNotEmpty()
+    var jwtExpiresAt: Long
+        get() = prefs.getLong(K_JWT_EXPIRES, 0L)
+        set(value) = prefs.edit().putLong(K_JWT_EXPIRES, value).apply()
+
+    fun hasCredentials(): Boolean = host.isNotBlank() && apiToken.isNotEmpty()
 
     fun clearSecrets() {
-        prefs.edit().remove(K_PASSWORD_ENC).remove(K_TOKEN_ENC).remove(K_TOKEN_EXPIRES).apply()
+        prefs.edit().remove(K_API_TOKEN_ENC).remove(K_JWT_ENC).remove(K_JWT_EXPIRES).apply()
     }
 
-    /** Moves v1 plaintext password/JWT into encrypted storage and deletes the plaintext copies. */
-    fun migratePlaintext() {
-        prefs.getString(LEGACY_PASSWORD, null)?.let { password = it }
-        prefs.getString(LEGACY_TOKEN, null)?.let { token = it }
-        prefs.edit().remove(LEGACY_PASSWORD).remove(LEGACY_TOKEN).apply()
+    /**
+     * Removes username/password-era credentials. Runs on every start, so it only touches the
+     * API token's JWT cache when a legacy credential was actually found.
+     */
+    fun migrate() {
+        val hadLegacy = LEGACY_CREDENTIAL_KEYS.any { !prefs.getString(it, null).isNullOrEmpty() }
+        val edit = prefs.edit().remove(LEGACY_PLAIN_JWT)
+        LEGACY_CREDENTIAL_KEYS.forEach { edit.remove(it) }
+        if (hadLegacy) {
+            edit.remove(K_JWT_ENC).remove(K_JWT_EXPIRES).putBoolean(K_NEEDS_REENTRY, true)
+        }
+        edit.apply()
     }
 
     private fun readSecret(key: String): String {
@@ -99,12 +105,13 @@ class CredentialStore(
 
         private const val TAG = "CredentialStore"
         private const val K_HOST = "server_host"
-        private const val K_USERNAME = "server_username"
         private const val K_HUMAN_ID = "human_id"
-        private const val K_TOKEN_EXPIRES = "jwt_expires_at"
-        private const val K_PASSWORD_ENC = "server_password_enc"
-        private const val K_TOKEN_ENC = "jwt_token_enc"
-        private const val LEGACY_PASSWORD = "server_password"
-        private const val LEGACY_TOKEN = "jwt_token"
+        private const val K_API_TOKEN_ENC = "api_token_enc"
+        private const val K_JWT_ENC = "jwt_token_enc"
+        private const val K_JWT_EXPIRES = "jwt_expires_at"
+
+        /** Username/password-era keys; a non-empty value means the install used password login. */
+        private val LEGACY_CREDENTIAL_KEYS = listOf("server_username", "server_password_enc", "server_password")
+        private const val LEGACY_PLAIN_JWT = "jwt_token"
     }
 }

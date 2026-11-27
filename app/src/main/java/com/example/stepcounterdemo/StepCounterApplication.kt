@@ -30,7 +30,7 @@ class StepCounterApplication : Application() {
     val stats: StatsRepository by lazy { StatsRepository(stepDao) }
     val settings: AppSettings by lazy { AppSettings(prefs) }
     val csvExport: CsvExportService by lazy { CsvExportService(stats) }
-    val credentials: CredentialStore by lazy { CredentialStore(prefs, KeystoreCipher()).also { it.migratePlaintext() } }
+    val credentials: CredentialStore by lazy { CredentialStore(prefs, KeystoreCipher()).also { it.migrate() } }
     val apiClient: ApiClient by lazy { ApiClient() }
     val syncStatus: SyncStatusStore by lazy { SyncStatusStore(prefs) }
     val syncEngine: SyncEngine by lazy { SyncEngine(stepDao, apiClient, credentials, deviceGuid = { deviceGuid }) }

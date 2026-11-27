@@ -97,22 +97,23 @@ class SyncEngine(
 
     private fun session(host: String, forceRefresh: Boolean): Session {
         val now = clock()
-        if (!forceRefresh && credentials.token.isNotEmpty() && credentials.humanId.isNotEmpty() &&
-            credentials.tokenExpiresAt - TOKEN_MARGIN_MS > now
+        if (!forceRefresh && credentials.jwt.isNotEmpty() && credentials.humanId.isNotEmpty() &&
+            credentials.jwtExpiresAt - TOKEN_MARGIN_MS > now
         ) {
-            return Session(credentials.token, credentials.humanId)
+            return Session(credentials.jwt, credentials.humanId)
         }
-        return when (val auth = api.authenticate(host, credentials.username, credentials.password, deviceGuid())) {
+        return when (val auth = api.authenticate(host, credentials.apiToken, deviceGuid())) {
             is ApiClient.AuthResult.Success -> {
-                credentials.token = auth.token
+                credentials.jwt = auth.token
                 credentials.humanId = auth.humanId
-                credentials.tokenExpiresAt = now + auth.expiresInSec * 1_000
+                credentials.jwtExpiresAt = now + auth.expiresInSec * 1_000
                 Session(auth.token, auth.humanId)
             }
-            ApiClient.AuthResult.InvalidCredentials -> {
-                credentials.token = ""
+            ApiClient.AuthResult.InvalidToken -> {
+                credentials.jwt = ""
                 throw Stop(SyncOutcome.Failed(SyncFailure.AUTH_FAILED))
             }
+            ApiClient.AuthResult.DeviceRejected -> throw Stop(SyncOutcome.Failed(SyncFailure.DEVICE_REJECTED))
             is ApiClient.AuthResult.Failure -> throw Stop(retry("auth", auth.kind, auth.detail))
         }
     }

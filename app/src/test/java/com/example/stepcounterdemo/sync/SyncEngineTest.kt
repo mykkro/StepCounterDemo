@@ -31,11 +31,12 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [35], application = Application::class)
 class SyncEngineTest {
 
-    /** Fake API v1.0 server. Accepts everything (answering in compact GUID form) unless told otherwise. */
+    /** Fake API v1.1 server. Accepts everything (answering in compact GUID form) unless told otherwise. */
     private class FakeServer : Dispatcher() {
-        var versionBody = """{"api":"stepcounter","version":"1.0"}"""
+        var versionBody = """{"api":"stepcounter","version":"1.1"}"""
         var authCode = 200
         val authCalls = AtomicInteger()
+        val authBodies = mutableListOf<JSONObject>()
         val submitResponses = ArrayDeque<MockResponse>()
         val submitted = mutableListOf<JSONObject>()
 
@@ -44,6 +45,7 @@ class SyncEngineTest {
             "/api/devices/stepcounter/version" -> MockResponse().setBody(versionBody)
             "/api/devices/auth" -> {
                 authCalls.incrementAndGet()
+                authBodies += JSONObject(request.body.readUtf8())
                 if (authCode == 200) {
                     MockResponse().setBody("""{"token":"${fakeJwt("human-1")}","session_guid":"s","expires_in":3600}""")
                 } else MockResponse().setResponseCode(authCode)
@@ -89,8 +91,7 @@ class SyncEngineTest {
         val prefs = context.getSharedPreferences("sync_test", Context.MODE_PRIVATE).also { it.edit().clear().commit() }
         credentials = CredentialStore(prefs, TestCipher()).apply {
             host = server.url("/").toString().trimEnd('/')
-            username = "u"
-            password = "p"
+            apiToken = "sct_test"
         }
         engine = SyncEngine(
             dao, ApiClient(), credentials,
@@ -122,7 +123,7 @@ class SyncEngineTest {
 
     @Test
     fun `not configured makes no request`() = runTest {
-        credentials.password = ""
+        credentials.apiToken = ""
         assertEquals(SyncOutcome.NotConfigured, engine.run())
         assertEquals(0, server.requestCount)
     }
@@ -132,7 +133,7 @@ class SyncEngineTest {
         val prefs = ApplicationProvider.getApplicationContext<Context>()
             .getSharedPreferences("sync_test", Context.MODE_PRIVATE)
         val wrongKeyStore = CredentialStore(prefs, TestCipher())
-        assertEquals("", wrongKeyStore.password) // AEAD failure: permanent, sets the flag
+        assertEquals("", wrongKeyStore.apiToken) // AEAD failure: permanent, sets the flag
         assertTrue(wrongKeyStore.needsReentry)
 
         assertEquals(SyncOutcome.Failed(SyncFailure.AUTH_FAILED), SyncEngine(dao, ApiClient(), wrongKeyStore, { "device-guid" }).run())
@@ -183,9 +184,9 @@ class SyncEngineTest {
 
     @Test
     fun `401 on submit re-authenticates once and retries`() = runTest {
-        credentials.token = "stale"
+        credentials.jwt = "stale"
         credentials.humanId = "human-1"
-        credentials.tokenExpiresAt = now + hour
+        credentials.jwtExpiresAt = now + hour
         insertContiguous(now - hour, 5)
         fake.submitResponses += MockResponse().setResponseCode(401)
 
@@ -247,9 +248,9 @@ class SyncEngineTest {
 
     @Test
     fun `valid cached token is reused`() = runTest {
-        credentials.token = fakeJwt("human-1")
+        credentials.jwt = fakeJwt("human-1")
         credentials.humanId = "human-1"
-        credentials.tokenExpiresAt = now + 30 * minute
+        credentials.jwtExpiresAt = now + 30 * minute
         insertContiguous(now - hour, 5)
 
         engine.run()
@@ -258,15 +259,82 @@ class SyncEngineTest {
     }
 
     @Test
-    fun `wrong credentials fail with AUTH_FAILED`() = runTest {
+    fun `invalid api token fails with AUTH_FAILED and clears the jwt`() = runTest {
         fake.authCode = 401
+        credentials.jwt = "expired"
+        credentials.jwtExpiresAt = now - hour
         insertContiguous(now - hour, 5)
+
         assertEquals(SyncOutcome.Failed(SyncFailure.AUTH_FAILED), engine.run())
+        assertEquals("", credentials.jwt)
+        assertEquals(0, fake.submitted.size)
     }
 
     @Test
     fun `old server fails with INCOMPATIBLE_SERVER`() = runTest {
         fake.versionBody = """{"version":"0.9"}"""
         assertEquals(SyncOutcome.Failed(SyncFailure.INCOMPATIBLE_SERVER), engine.run())
+    }
+
+    @Test
+    fun `auth sends the stored api token`() = runTest {
+        credentials.apiToken = " sct_pasted\n"
+        insertContiguous(now - hour, 5)
+
+        engine.run()
+
+        assertEquals("sct_pasted", fake.authBodies.single().getString("api_token"))
+        assertEquals("dev-1", fake.authBodies.single().getString("device_guid"))
+    }
+
+    @Test
+    fun `deactivated device on auth fails with DEVICE_REJECTED`() = runTest {
+        fake.authCode = 403
+        insertContiguous(now - hour, 5)
+
+        assertEquals(SyncOutcome.Failed(SyncFailure.DEVICE_REJECTED), engine.run())
+        assertEquals(0, fake.submitted.size)
+    }
+
+    @Test
+    fun `server on API 1_0 fails with INCOMPATIBLE_SERVER and makes no auth call`() = runTest {
+        fake.versionBody = """{"api":"stepcounter","version":"1.0"}"""
+        insertContiguous(now - hour, 5)
+
+        assertEquals(SyncOutcome.Failed(SyncFailure.INCOMPATIBLE_SERVER), engine.run())
+        assertEquals(0, fake.authCalls.get())
+    }
+
+    @Test
+    fun `token revoked while jwt cached fails with AUTH_FAILED and keeps windows pending`() = runTest {
+        credentials.jwt = fakeJwt("human-1")
+        credentials.humanId = "human-1"
+        credentials.jwtExpiresAt = now + 30 * minute
+        insertContiguous(now - hour, 5)
+        val before = dao.observePendingCount().first()
+        fake.submitResponses += MockResponse().setResponseCode(401)
+        fake.authCode = 401
+
+        assertEquals(SyncOutcome.Failed(SyncFailure.AUTH_FAILED), engine.run())
+        assertEquals(1, fake.authCalls.get())
+        assertEquals("", credentials.jwt)
+        assertEquals(before, dao.observePendingCount().first())
+    }
+
+    @Test
+    fun `upgraded password install uploads pending windows once a token is saved`() = runTest {
+        val prefs = ApplicationProvider.getApplicationContext<Context>()
+            .getSharedPreferences("sync_test", Context.MODE_PRIVATE)
+        credentials.apiToken = ""
+        prefs.edit().putString("server_username", "alice").putString("server_password_enc", "x").commit()
+        credentials.migrate()
+        insertContiguous(now - hour, 5)
+
+        assertEquals(SyncOutcome.Failed(SyncFailure.AUTH_FAILED), engine.run())
+        assertEquals(0, server.requestCount)
+
+        credentials.apiToken = "sct_new"
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+        assertEquals(0, dao.observePendingCount().first())
     }
 }

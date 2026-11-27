@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
 
 enum class ApiErrorKind { UNREACHABLE, INVALID_URL, BAD_RESPONSE, HTTP_ERROR }
 
-/** Blocking client for Step Counter API v1.0 (server/1.0/API.md). Call from a background thread. */
+/** Blocking client for Step Counter API v1.1 (server/1.1/API.md). Call from a background thread. */
 class ApiClient(private val client: OkHttpClient = defaultClient()) {
 
     data class Measurement(val guid: String, val humanId: String, val startTime: Long, val endTime: Long, val stepCount: Int)
@@ -20,7 +20,8 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
 
     sealed interface AuthResult {
         data class Success(val token: String, val humanId: String, val expiresInSec: Long) : AuthResult
-        data object InvalidCredentials : AuthResult
+        data object InvalidToken : AuthResult
+        data object DeviceRejected : AuthResult
         data class Failure(val kind: ApiErrorKind, val detail: String) : AuthResult
     }
 
@@ -44,16 +45,15 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
         client.newCall(request).execute().use { response ->
             if (response.code != 200) return VersionResult.Failure(ApiErrorKind.HTTP_ERROR, httpErrorCode(response.code))
             val version = JSONObject(response.body?.string() ?: "{}").getString("version")
-            if (isAtLeast(version, 1, 0)) VersionResult.Compatible else VersionResult.Incompatible(version)
+            if (isAtLeast(version, 1, 1)) VersionResult.Compatible else VersionResult.Incompatible(version)
         }
     } catch (e: Exception) {
         VersionResult.Failure(classify(e), detailOf(e))
     }
 
-    fun authenticate(host: String, username: String, password: String, deviceGuid: String): AuthResult = try {
+    fun authenticate(host: String, apiToken: String, deviceGuid: String): AuthResult = try {
         val body = JSONObject()
-            .put("username", username)
-            .put("password", password)
+            .put("api_token", apiToken)
             .put("device_guid", deviceGuid)
             .put("device_type", "stepcounter")
             .toString().toRequestBody(JSON)
@@ -65,7 +65,8 @@ class ApiClient(private val client: OkHttpClient = defaultClient()) {
                     val token = json.getString("token")
                     AuthResult.Success(token, jwtSub(token), json.optLong("expires_in", 3600))
                 }
-                400, 401 -> AuthResult.InvalidCredentials
+                400, 401 -> AuthResult.InvalidToken
+                403 -> AuthResult.DeviceRejected
                 else -> AuthResult.Failure(ApiErrorKind.HTTP_ERROR, httpErrorCode(response.code))
             }
         }
