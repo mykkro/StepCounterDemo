@@ -1,0 +1,173 @@
+# API Token Authentication — Design
+
+**Date:** 2026-11-27
+**Status:** Approved for planning
+
+## Goal
+
+Replace username + password sync login with a server-generated API token, so that an
+admin/coach can onboard users who do not have (or should not need) a password. The admin
+generates a token on the server, sends it to the user, and the user pastes it into the app's
+Settings together with the server URL (typed separately).
+
+## Decisions
+
+| Topic | Decision |
+|-------|----------|
+| Token role | Exchanged for the existing short-lived JWT via `POST /api/devices/auth`. JWT, session, and training-plan pairing flow unchanged. |
+| Delivery to phone | Pasted into Settings. Server URL is a separate, typed field. No QR, deep link, or combined setup string. |
+| Scope | One active token per user; usable from any number of devices. |
+| Username/password | Removed entirely (app and API 1.1 auth). No fallback. |
+| API version | New contract version 1.1; app requires server version ≥ 1.1. |
+
+## Part 1 — API contract (`server/1.1/API.md`)
+
+Create `server/1.1/API.md` as a copy of `server/1.0/API.md` with the changes below. The
+1.0 documents stay as they are. `server/1.0/test-client` is **not** ported (server-side concern).
+
+### Version endpoint
+
+`GET /api/devices/stepcounter/version` returns `"version": "1.1"` (and its release date).
+
+### `POST /api/devices/auth`
+
+Request body:
+
+```json
+{
+  "api_token":   "sct_...",
+  "device_guid": "550e8400-e29b-41d4-a716-446655440002",
+  "device_type": "stepcounter"
+}
+```
+
+| Field         | Type   | Required | Description |
+|---------------|--------|----------|-------------|
+| `api_token`   | string | ✓        | Server-generated API token of the client user |
+| `device_guid` | string | ✓        | Unchanged from 1.0 |
+| `device_type` | string | ✓        | Must be `"stepcounter"` |
+
+`username` and `password` are no longer accepted.
+
+Response 200: unchanged from 1.0 (`token`, `session_guid`, `expires_in`, same JWT claims;
+`sub` is still the client user GUID). The device is auto-registered on first auth (upsert on
+`device_guid`) exactly as in 1.0.
+
+Errors:
+
+| HTTP | Condition |
+|------|-----------|
+| 400  | Missing or invalid fields |
+| 401  | Unknown or revoked API token |
+| 422  | Unknown `device_type` |
+
+### Token requirements (normative, for the server implementer)
+
+- Opaque, server-generated, at least 128 bits of cryptographic randomness.
+- Suggested format: `sct_` + base64url characters (recognizable when pasted or in logs).
+  The prefix is a recommendation; clients must not depend on it.
+- Exactly one active token per user. Generating a new token immediately revokes the previous one.
+- The server stores only a SHA-256 hash of the token, never the token itself. (A fast hash is
+  sufficient because the token is high-entropy.)
+- The token does not expire on its own; it is valid until revoked or regenerated.
+- **Accepted limitation:** revoking a token does not invalidate JWTs already issued from it;
+  those remain valid until their normal expiry (≤ 1 hour).
+
+### Measurements endpoint
+
+`POST /api/devices/measurements/stepcounter` — unchanged from 1.0.
+
+## Part 2 — App changes
+
+### `ApiClient`
+
+- `authenticate(host: String, apiToken: String, deviceGuid: String): AuthResult` sends
+  `{api_token, device_guid, device_type}`.
+- `AuthResult.InvalidCredentials` is renamed `AuthResult.InvalidToken`; returned for HTTP 400 and 401.
+- `checkApiVersion` treats versions below 1.1 as `Incompatible`.
+- The token is sent as given; the app does not validate its format.
+
+### `CredentialStore`
+
+- Remove `username` and `password`.
+- Add `apiToken: String`, stored encrypted with the existing `SecretCipher`
+  (pref key `api_token_enc`). Setting a non-empty value clears `needsReentry`.
+- Rename the JWT property `token` → `jwt` (pref key `jwt_token_enc` unchanged).
+- `hasCredentials()` = `host.isNotBlank() && apiToken.isNotEmpty()`.
+- `clearSecrets()` removes the API token, JWT, and JWT expiry.
+- Permanent decryption failure behaves as today: secrets wiped, `needsReentry = true`.
+
+### Upgrade of existing installs
+
+`migratePlaintext()` is replaced by `migrate()`, called from the same place
+(`StepCounterApplication.credentials`). It:
+
+1. Detects whether any legacy credential exists: `server_username`, `server_password_enc`,
+   or legacy plaintext `server_password`.
+2. Removes `server_username`, `server_password_enc`, `server_password`, legacy plaintext
+   `jwt_token`, the cached encrypted JWT, and its expiry.
+3. If step 1 found anything, sets `needsReentry = true`.
+
+`migrate()` is idempotent: a second call finds nothing and changes nothing. Host and
+`humanId` are kept. Unsynced measurements stay in the local database and upload after a
+token is saved.
+
+Effect: `SyncEngine` reports `AUTH_FAILED` (existing `needsReentry` check) rather than
+silently going to `NotConfigured`, and Settings shows the re-entry hint.
+
+### Settings (`SettingsViewModel`, `SettingsScreen`)
+
+- Username and password fields are replaced by a single **API token** field: masked by
+  default, with a show/hide toggle so a pasted value can be checked.
+- `save()` stores `host.trim()` and `apiToken.trim()`, clears the cached JWT, and
+  schedules/cancels periodic sync as today.
+- When `needsReentry` is true, the screen shows a hint asking the user to paste an API token.
+- "Test connection": version check (≥ 1.1), then `authenticate` with the trimmed token.
+  `InvalidToken` shows the invalid-token message.
+
+### `SyncEngine`
+
+- Authenticates with `credentials.apiToken`; uses `credentials.jwt` for the cached JWT.
+- `InvalidToken` → clear JWT, report `AUTH_FAILED` (same flow as today's invalid credentials).
+
+### Strings (cs default + en)
+
+- Remove `settings_username`, `settings_password`.
+- Add `settings_api_token` ("API token" / "API token"), show/hide content descriptions,
+  and a re-entry hint ("Vložte API token od správce" / "Paste the API token from your administrator").
+- `sync_auth_failed` → "Neplatný nebo zrušený API token" / "Invalid or revoked API token".
+
+### README
+
+Update the security bullet (API token and JWT encrypted with a Keystore key) and the sync
+setup instructions (server URL + pasted API token; server must be API 1.1+).
+
+## Error handling summary
+
+| Situation | App behaviour |
+|-----------|---------------|
+| Server is API 1.0 | Test connection: "incompatible server version"; sync fails with existing version/HTTP error path |
+| Token unknown/revoked (401) | JWT cleared, `AUTH_FAILED`, invalid-token message |
+| Token revoked while JWT still valid | Uploads continue until JWT expiry, then `AUTH_FAILED` |
+| Keystore key lost | Secrets wiped, `needsReentry`, user pastes token again |
+| Upgraded from password install | Old secrets wiped, `needsReentry`, user pastes token |
+| Pasted with whitespace/newline | Trimmed on save and on test |
+
+## Testing (TDD)
+
+- **ApiClientTest:** auth request body contains `api_token`, `device_guid`, `device_type` and no
+  `username`/`password`; 401 and 400 → `InvalidToken`; 200 parses JWT `sub`; version `1.0` →
+  `Incompatible`, `1.1` and `2.0` → `Compatible`.
+- **CredentialStoreTest:** API token is stored encrypted (not plaintext in prefs);
+  `hasCredentials` requires host and token; `migrate()` from a username/password install removes
+  the legacy keys and sets `needsReentry`; `migrate()` on a clean install leaves `needsReentry` false;
+  `migrate()` is idempotent; setting a token clears `needsReentry`.
+- **SyncEngineTest:** existing tests switched from password to token; `InvalidToken` → `AUTH_FAILED`
+  with JWT cleared.
+
+## Out of scope
+
+- QR code, deep link, or combined host+token setup string.
+- Per-device tokens or device binding.
+- Server implementation and a 1.1 test client.
+- Immediate JWT invalidation on token revocation.
