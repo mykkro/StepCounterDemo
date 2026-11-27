@@ -146,7 +146,7 @@ setup instructions (server URL + pasted API token; server must be API 1.1+).
 
 | Situation | App behaviour |
 |-----------|---------------|
-| Server is API 1.0 | Test connection: "incompatible server version"; sync fails with existing version/HTTP error path |
+| Server is API 1.0 | Test connection: "incompatible server version"; sync fails with existing `SyncFailure.INCOMPATIBLE_SERVER` |
 | Token unknown/revoked (401) | JWT cleared, `AUTH_FAILED`, invalid-token message |
 | Token revoked while JWT still valid | Uploads continue until JWT expiry, then `AUTH_FAILED` |
 | Keystore key lost | Secrets wiped, `needsReentry`, user pastes token again |
