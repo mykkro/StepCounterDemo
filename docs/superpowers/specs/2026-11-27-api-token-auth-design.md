@@ -92,7 +92,8 @@ Errors:
 - Remove `username` and `password`.
 - Add `apiToken: String`, stored encrypted with the existing `SecretCipher`
   (pref key `api_token_enc`). Setting a non-empty value clears `needsReentry`.
-- Rename the JWT property `token` → `jwt` (pref key `jwt_token_enc` unchanged).
+- Rename the JWT property `token` → `jwt` and `tokenExpiresAt` → `jwtExpiresAt`
+  (pref keys `jwt_token_enc` and `jwt_expires_at` unchanged).
 - `hasCredentials()` = `host.isNotBlank() && apiToken.isNotEmpty()`.
 - `clearSecrets()` removes the API token, JWT, and JWT expiry.
 - Permanent decryption failure behaves as today: secrets wiped, `needsReentry = true`.
@@ -102,14 +103,17 @@ Errors:
 `migratePlaintext()` is replaced by `migrate()`, called from the same place
 (`StepCounterApplication.credentials`). It:
 
-1. Detects whether any legacy credential exists: `server_username`, `server_password_enc`,
-   or legacy plaintext `server_password`.
-2. Removes `server_username`, `server_password_enc`, `server_password`, legacy plaintext
-   `jwt_token`, the cached encrypted JWT, and its expiry.
-3. If step 1 found anything, sets `needsReentry = true`.
+1. Always removes legacy plaintext `jwt_token` if present.
+2. Detects whether any legacy credential exists: a **non-empty** value under `server_username`,
+   `server_password_enc`, or legacy plaintext `server_password`. (An empty `server_username`
+   only means Settings was saved with blank fields; it is not a configured install.)
+3. Removes `server_username`, `server_password_enc`, and `server_password` (whether empty or not).
+4. Only if step 2 found a legacy credential: removes the cached encrypted JWT and its expiry
+   and sets `needsReentry = true`.
 
-`migrate()` is idempotent: a second call finds nothing and changes nothing. Host and
-`humanId` are kept. Unsynced measurements stay in the local database and upload after a
+`migrate()` runs on every app start, so it must never touch the API token or the cached JWT
+of an already-migrated install. It is idempotent: a second call finds nothing and changes
+nothing. Host and `humanId` are kept. Unsynced measurements stay in the local database and upload after a
 token is saved.
 
 Effect: `SyncEngine` reports `AUTH_FAILED` (existing `needsReentry` check) rather than
