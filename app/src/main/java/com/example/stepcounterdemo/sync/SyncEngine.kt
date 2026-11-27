@@ -27,7 +27,7 @@ class SyncEngine(
     private val newGuid: () -> String = { UUID.randomUUID().toString() },
 ) {
 
-    private data class Session(val token: String, val humanId: String)
+    private data class Session(val token: String, val humanId: String, val userChanged: Boolean = false)
 
     private class Stop(val outcome: SyncOutcome) : Exception()
 
@@ -52,24 +52,23 @@ class SyncEngine(
             ApiClient.VersionResult.Compatible -> Unit
         }
 
-        val windows = dao.getUnsyncedClosed(clock() - CLOSE_DELAY_MS)
-        if (windows.isEmpty()) return SyncOutcome.Success(0, 0)
-
-        val units = WindowCoalescer.coalesce(windows).map { unit ->
-            if (unit.guid != null) unit else {
-                val guid = newGuid()
-                dao.assignGuid(unit.windowIds, guid) // persisted before sending, so retries reuse it
-                unit.copy(guid = guid)
-            }
-        }
+        val closedBefore = clock() - CLOSE_DELAY_MS
+        var units = pendingUnits(closedBefore)
+        if (units.isEmpty()) return SyncOutcome.Success(0, 0)
 
         var session = session(host, forceRefresh = false)
+        if (session.userChanged) {
+            units = pendingUnits(closedBefore) // the previous user's windows are now excluded
+            if (units.isEmpty()) return SyncOutcome.Success(0, 0)
+        }
         var accepted = 0
         var rejected = 0
         for (batch in units.chunked(ApiClient.MAX_BATCH)) {
             var result = api.submitBatch(host, session.token, batch.map { it.toMeasurement(session.humanId) })
             if (result is ApiClient.BatchResult.Unauthorized) {
                 session = session(host, forceRefresh = true)
+                // Remaining units may contain the previous user's windows; the next run recomputes them.
+                if (session.userChanged) return SyncOutcome.Success(accepted, rejected)
                 result = api.submitBatch(host, session.token, batch.map { it.toMeasurement(session.humanId) })
             }
             when (result) {
@@ -90,12 +89,22 @@ class SyncEngine(
         return SyncOutcome.Success(accepted, rejected)
     }
 
+    /** Coalesces closed pending windows and assigns + persists GUIDs before anything is sent. */
+    private suspend fun pendingUnits(closedBefore: Long): List<UploadUnit> =
+        WindowCoalescer.coalesce(dao.getUnsyncedClosed(closedBefore)).map { unit ->
+            if (unit.guid != null) unit else {
+                val guid = newGuid()
+                dao.assignGuid(unit.windowIds, guid) // persisted before sending, so retries reuse it
+                unit.copy(guid = guid)
+            }
+        }
+
     private fun retry(step: String, kind: ApiErrorKind, detail: String): SyncOutcome.Retry {
         Log.w("SyncEngine", "$step failed: $kind ($detail)")
         return SyncOutcome.Retry(apiErrorCode(kind, detail))
     }
 
-    private fun session(host: String, forceRefresh: Boolean): Session {
+    private suspend fun session(host: String, forceRefresh: Boolean): Session {
         val now = clock()
         if (!forceRefresh && credentials.jwt.isNotEmpty() && credentials.humanId.isNotEmpty() &&
             credentials.jwtExpiresAt - TOKEN_MARGIN_MS > now
@@ -104,10 +113,17 @@ class SyncEngine(
         }
         return when (val auth = api.authenticate(host, credentials.apiToken, deviceGuid())) {
             is ApiClient.AuthResult.Success -> {
+                val previous = credentials.humanId
+                val userChanged = previous.isNotEmpty() && previous != auth.humanId
+                if (userChanged) {
+                    // Mark before storing the new humanId: if we die in between, the next run detects it again.
+                    val held = dao.markOtherUser(credentials.tokenChangedAt)
+                    Log.w("SyncEngine", "API token belongs to another user; kept back $held windows of the previous user")
+                }
                 credentials.jwt = auth.token
                 credentials.humanId = auth.humanId
                 credentials.jwtExpiresAt = now + auth.expiresInSec * 1_000
-                Session(auth.token, auth.humanId)
+                Session(auth.token, auth.humanId, userChanged)
             }
             ApiClient.AuthResult.InvalidToken -> {
                 credentials.jwt = ""

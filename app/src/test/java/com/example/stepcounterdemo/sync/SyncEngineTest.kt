@@ -337,4 +337,62 @@ class SyncEngineTest {
         assertEquals(SyncOutcome.Success(1, 0), engine.run())
         assertEquals(0, dao.observePendingCount().first())
     }
+
+    @Test
+    fun `switching to another user's token keeps older windows back and uploads only newer ones`() = runTest {
+        credentials.humanId = "human-A" // previous user synced from this phone
+        insertContiguous(now - 3 * hour, 5) // previous user's unsynced steps
+        credentials.apiToken = "sct_user_b"
+        credentials.tokenChangedAt = now - 2 * hour
+        insertContiguous(now - hour, 5) // new user's steps
+
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+
+        val sent = fake.sentMeasurements().single()
+        assertEquals(now - hour, sent.getLong("startTime"))
+        assertEquals("human-1", sent.getString("humanId"))
+        assertEquals("human-1", credentials.humanId)
+        assertEquals(5, dao.observeOtherUserCount().first())
+        assertEquals(0, dao.observePendingCount().first())
+    }
+
+    @Test
+    fun `new token for the same user uploads all pending windows`() = runTest {
+        credentials.humanId = "human-1"
+        insertContiguous(now - 3 * hour, 5)
+        credentials.apiToken = "sct_regenerated"
+        credentials.tokenChangedAt = now - 2 * hour
+        insertContiguous(now - hour, 5)
+
+        assertEquals(SyncOutcome.Success(2, 0), engine.run())
+        assertEquals(0, dao.observeOtherUserCount().first())
+    }
+
+    @Test
+    fun `first configuration uploads windows recorded before the token was set`() = runTest {
+        insertContiguous(now - 3 * hour, 5)
+        credentials.tokenChangedAt = now - 2 * hour
+
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+        assertEquals(0, dao.observeOtherUserCount().first())
+    }
+
+    @Test
+    fun `user change detected on re-auth mid-run stops, next run uploads only the new user's windows`() = runTest {
+        credentials.humanId = "human-A"
+        credentials.jwt = fakeJwt("human-A")
+        credentials.jwtExpiresAt = now + 30 * minute
+        credentials.tokenChangedAt = now - 2 * hour
+        insertContiguous(now - 3 * hour, 5)
+        insertContiguous(now - hour, 5)
+        fake.submitResponses += MockResponse().setResponseCode(401)
+
+        assertEquals(SyncOutcome.Success(0, 0), engine.run())
+        assertEquals(5, dao.observeOtherUserCount().first())
+
+        assertEquals(SyncOutcome.Success(1, 0), engine.run())
+        val last = fake.submitted.last().getJSONArray("measurements")
+        assertEquals(1, last.length())
+        assertEquals("human-1", last.getJSONObject(0).getString("humanId"))
+    }
 }

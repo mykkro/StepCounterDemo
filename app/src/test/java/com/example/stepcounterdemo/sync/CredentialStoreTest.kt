@@ -218,4 +218,37 @@ class CredentialStoreTest {
 
         assertTrue(store.needsReentry)
     }
+
+    @Test
+    fun `tokenChangedAt records when a different non-empty token is written`() {
+        var t = 1_000L
+        val store = CredentialStore(prefs, TestCipher()) { t }
+        assertEquals(0L, store.tokenChangedAt)
+
+        store.apiToken = "sct_a"
+        assertEquals(1_000L, store.tokenChangedAt)
+
+        t = 2_000L
+        store.apiToken = " sct_a\n"
+        assertEquals(1_000L, store.tokenChangedAt)
+
+        store.apiToken = "sct_b"
+        assertEquals(2_000L, store.tokenChangedAt)
+
+        t = 3_000L
+        store.apiToken = ""
+        assertEquals(2_000L, store.tokenChangedAt)
+    }
+
+    @Test
+    fun `clearSecrets and migrate keep tokenChangedAt`() {
+        val store = CredentialStore(prefs, TestCipher()) { 5_000L }
+        store.apiToken = "sct_a"
+        prefs.edit().putString("server_username", "alice").commit()
+
+        store.migrate()
+        store.clearSecrets()
+
+        assertEquals(5_000L, store.tokenChangedAt)
+    }
 }

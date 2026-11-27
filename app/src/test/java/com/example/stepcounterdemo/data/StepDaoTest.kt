@@ -112,4 +112,44 @@ class StepDaoTest {
         assertEquals(2, dao.getOverlapping(0, 100).size)
         assertEquals(7L, dao.getAnchor()?.lastTotal)
     }
+
+    @Test
+    fun `markOtherUser marks unsynced windows before the cutoff and whole guid groups only`() = runTest {
+        dao.insertWindows(
+            listOf(
+                w(0, 100),       // id 1: before cutoff, pending -> marked
+                w(100, 200),     // id 2: before cutoff, synced -> untouched
+                w(200, 300),     // id 3: before cutoff, rejected -> untouched
+                w(900, 1_000),   // id 4: before cutoff, guid G
+                w(1_000, 1_100), // id 5: after cutoff, guid G -> marked with its group
+                w(2_000, 2_100), // id 6: after cutoff -> untouched
+            )
+        )
+        dao.assignGuid(listOf(2), "S")
+        dao.markSynced(listOf("S"), 5)
+        dao.assignGuid(listOf(3), "R")
+        dao.markRejected("R", "MALFORMED")
+        dao.assignGuid(listOf(4, 5), "G")
+
+        assertEquals(3, dao.markOtherUser(cutoffMs = 1_000))
+
+        val byStart = dao.getOverlapping(0, 10_000).associateBy { it.startMs }
+        assertEquals(StepDao.OTHER_USER, byStart.getValue(0).syncError)
+        assertNull(byStart.getValue(100).syncError)
+        assertEquals("MALFORMED", byStart.getValue(200).syncError)
+        assertEquals(StepDao.OTHER_USER, byStart.getValue(900).syncError)
+        assertEquals(StepDao.OTHER_USER, byStart.getValue(1_000).syncError)
+        assertNull(byStart.getValue(2_000).syncError)
+        assertEquals(3, dao.observeOtherUserCount().first())
+        assertEquals(1, dao.observeRejectedCount().first())
+        assertEquals(1, dao.observePendingCount().first())
+    }
+
+    @Test
+    fun `markOtherUser is idempotent`() = runTest {
+        dao.insertWindows(listOf(w(0, 100), w(100, 200)))
+
+        assertEquals(2, dao.markOtherUser(cutoffMs = 1_000))
+        assertEquals(0, dao.markOtherUser(cutoffMs = 1_000))
+    }
 }

@@ -11,6 +11,7 @@ import javax.crypto.AEADBadTagException
 class CredentialStore(
     private val prefs: SharedPreferences,
     private val cipher: SecretCipher,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     var host: String
         get() = prefs.getString(K_HOST, "") ?: ""
@@ -20,14 +21,23 @@ class CredentialStore(
         get() = prefs.getString(K_HUMAN_ID, "") ?: ""
         set(value) = prefs.edit().putString(K_HUMAN_ID, value).apply()
 
-    /** Server-generated API token pasted by the user. Surrounding whitespace is trimmed on write. */
+    /**
+     * Server-generated API token pasted by the user. Surrounding whitespace is trimmed on write.
+     * Writing a different non-empty token records [tokenChangedAt].
+     */
     var apiToken: String
         get() = readSecret(K_API_TOKEN_ENC)
         set(value) {
             val trimmed = value.trim()
+            if (trimmed.isNotEmpty() && trimmed != readSecret(K_API_TOKEN_ENC)) tokenChangedAt = clock()
             writeSecret(K_API_TOKEN_ENC, trimmed)
             if (trimmed.isNotEmpty()) prefs.edit().remove(K_NEEDS_REENTRY).apply()
         }
+
+    /** When a different API token was last saved; windows that started earlier may belong to a previous user. */
+    var tokenChangedAt: Long
+        get() = prefs.getLong(K_TOKEN_CHANGED_AT, 0L)
+        set(value) = prefs.edit().putLong(K_TOKEN_CHANGED_AT, value).apply()
 
     /** True after the API token was wiped (lost Keystore key or upgrade from password login); the user must paste it again. */
     val needsReentry: Boolean
@@ -109,6 +119,7 @@ class CredentialStore(
         private const val K_API_TOKEN_ENC = "api_token_enc"
         private const val K_JWT_ENC = "jwt_token_enc"
         private const val K_JWT_EXPIRES = "jwt_expires_at"
+        private const val K_TOKEN_CHANGED_AT = "api_token_changed_at"
 
         /** Username/password-era keys; a non-empty value means the install used password login. */
         private val LEGACY_CREDENTIAL_KEYS = listOf("server_username", "server_password_enc", "server_password")

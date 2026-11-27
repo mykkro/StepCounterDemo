@@ -72,6 +72,27 @@ abstract class StepDao {
     @Query("SELECT COUNT(*) FROM step_window WHERE synced_at IS NULL AND sync_error IS NULL")
     abstract fun observePendingCount(): Flow<Int>
 
-    @Query("SELECT COUNT(DISTINCT sync_guid) FROM step_window WHERE sync_error IS NOT NULL")
+    @Query("SELECT COUNT(DISTINCT sync_guid) FROM step_window WHERE sync_error IS NOT NULL AND sync_error != 'OTHER_USER'")
     abstract fun observeRejectedCount(): Flow<Int>
+
+    /**
+     * Marks pending windows of a previous user (started before [cutoffMs]) so they are never
+     * uploaded. Windows sharing a sync_guid with such a window are marked too, so an upload
+     * unit is never split. Returns the number of rows marked.
+     */
+    @Query(
+        "UPDATE step_window SET sync_error = 'OTHER_USER' " +
+            "WHERE synced_at IS NULL AND sync_error IS NULL AND (start_ms < :cutoffMs OR sync_guid IN (" +
+            "SELECT sync_guid FROM step_window WHERE sync_guid IS NOT NULL AND synced_at IS NULL " +
+            "AND sync_error IS NULL AND start_ms < :cutoffMs))"
+    )
+    abstract suspend fun markOtherUser(cutoffMs: Long): Int
+
+    @Query("SELECT COUNT(*) FROM step_window WHERE sync_error = 'OTHER_USER'")
+    abstract fun observeOtherUserCount(): Flow<Int>
+
+    companion object {
+        /** `sync_error` value of windows kept back because they belong to a previous user. */
+        const val OTHER_USER = "OTHER_USER"
+    }
 }
